@@ -252,7 +252,7 @@ export function MontagePreviewStage({
   return (
     <div
       ref={playerBoxRef}
-      className="flex-1 min-h-0 flex flex-col bg-[#0B0C0E] border border-white/[0.08] rounded-xl overflow-hidden"
+      className="studio-card flex-1 min-h-0 flex flex-col bg-[#0B0C0E] border border-white/[0.08] rounded-2xl overflow-hidden"
     >
       {/* Video / Image Viewport */}
       <div
@@ -261,9 +261,9 @@ export function MontagePreviewStage({
         className="flex-1 min-h-0 relative flex items-center justify-center bg-[#07080A] p-2.5 sm:p-3 overflow-hidden"
       >
         {!hasClips ? (
-          <div className="w-full max-w-md rounded-2xl border border-dashed border-white/[0.16] bg-[#14161A]/75 px-5 py-5 sm:px-6 sm:py-9 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-4">
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#00C2CB]/12 border border-[#00C2CB]/25 flex items-center justify-center">
-              <Film className="w-5 h-5 sm:w-6 sm:h-6 text-[#00C2CB]" />
+          <div className="w-full max-w-md rounded-2xl border border-dashed border-white/[0.15] bg-[#13151A]/85 px-5 py-5 sm:px-6 sm:py-9 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+            <div className="studio-icon-badge w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center">
+              <Film className="w-5 h-5 sm:w-6 sm:h-6 text-[#2DD4DF]" />
             </div>
             <div className="space-y-1">
               <p className="font-display text-sm sm:text-base font-semibold text-white">
@@ -277,7 +277,7 @@ export function MontagePreviewStage({
               <button
                 type="button"
                 onClick={onImportClick}
-                className="inline-flex items-center justify-center px-5 h-9 sm:h-10 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center px-5 h-9 sm:h-10 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#061517] text-xs font-bold active:scale-[0.97] transition-all cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
               >
                 Importuj media
               </button>
@@ -285,9 +285,9 @@ export function MontagePreviewStage({
                 <button
                   type="button"
                   onClick={onOpenSmartMontage}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 h-9 sm:h-10 rounded-xl bg-[#1D2026] hover:bg-[#262A32] border border-white/[0.1] text-[#F5F7FA] text-xs font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 h-9 sm:h-10 rounded-xl bg-[#1C1F26] hover:bg-[#262A32] border border-white/[0.1] text-[#F5F7FA] text-xs font-semibold active:scale-[0.97] transition-all cursor-pointer"
                 >
-                  <Wand2 className="w-3.5 h-3.5 text-[#00C2CB]" />
+                  <Wand2 className="w-3.5 h-3.5 text-[#2DD4DF]" />
                   <span>Auto-Montaż AI</span>
                 </button>
               )}
@@ -559,8 +559,8 @@ export function MontagePreviewStage({
 
         <div className="font-mono tabular-nums text-xs sm:text-sm text-[#F5F7FA] flex items-center gap-1.5">
           <span>{formatTimePrecise(currentTime)}</span>
-          <span className="text-[#7B8696]">/</span>
-          <span className="text-[#A9B3C1]">{formatTimeSimple(totalDuration)}</span>
+          <span className="text-[#7E8A9B]">/</span>
+          <span className="text-[#B4BECC]">{formatTimePrecise(totalDuration)}</span>
         </div>
 
         <div className="flex items-center gap-2">

@@ -13,8 +13,7 @@ import {
   Blend,
   Crop,
   Copy,
-  Trash2,
-  Download
+  Trash2
 } from 'lucide-react';
 
 export type MobileCapCutSheet =
@@ -35,7 +34,6 @@ interface MobileCapCutBarProps {
   onSplitAtPlayhead: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
-  onOpenExport?: () => void;
 }
 
 interface BarAction {
@@ -56,9 +54,9 @@ export function MobileCapCutBar({
   onOpenSheet,
   onSplitAtPlayhead,
   onDuplicateSelected,
-  onDeleteSelected,
-  onOpenExport
+  onDeleteSelected
 }: MobileCapCutBarProps) {
+  // Exactly 6 balanced items so ALL fit crisply on 360px phones with zero cutoff
   const defaultActions: BarAction[] = [
     {
       id: 'smart',
@@ -101,17 +99,7 @@ export function MobileCapCutBar({
       icon: Maximize,
       active: activeSheet === 'format',
       onClick: () => onOpenSheet('format')
-    },
-    ...(onOpenExport
-      ? [
-          {
-            id: 'export',
-            label: 'Eksport',
-            icon: Download,
-            onClick: onOpenExport
-          }
-        ]
-      : [])
+    }
   ];
 
   const clipActions: BarAction[] = [
@@ -184,33 +172,71 @@ export function MobileCapCutBar({
     <nav
       aria-label={hasSelectedClip ? 'Narzędzia zaznaczonego klipu' : 'Narzędzia montażu'}
       data-testid="mobile-capcut-bar"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(62px+env(safe-area-inset-bottom))] bg-[#14161A]/96 backdrop-blur-md border-t border-white/[0.08] pb-safe flex items-center"
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(62px+env(safe-area-inset-bottom))] bg-[#121418]/96 backdrop-blur-md border-t border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] pb-safe flex items-center"
     >
-      <div className="w-full flex items-center gap-0.5 overflow-x-auto no-scrollbar px-1.5">
-        {actions.map((action) => {
-          const Icon = action.icon;
-          const colorClass = action.danger
-            ? 'text-rose-300 hover:text-rose-200'
-            : action.active
-              ? 'text-[#00C2CB] bg-[#00C2CB]/[0.12]'
+      {hasSelectedClip ? (
+        <div className="w-full flex items-center gap-0.5 overflow-x-auto no-scrollbar snap-x snap-mandatory px-1.5">
+          {actions.map((action) => {
+            const Icon = action.icon;
+            const colorClass = action.danger
+              ? 'text-rose-300 hover:text-rose-200'
+              : action.active
+                ? 'text-[#2DD4DF] bg-[#00C2CB]/[0.12]'
+                : action.accent
+                  ? 'text-[#2DD4DF] hover:text-white'
+                  : 'text-[#B4BECC] hover:text-white';
+            return (
+              <button
+                key={action.id}
+                type="button"
+                onClick={action.onClick}
+                className={`relative snap-start min-w-[58px] min-h-[48px] px-1.5 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${colorClass}`}
+              >
+                {action.active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-5 h-[2px] rounded-full bg-[#2DD4DF]"
+                  />
+                )}
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <span className="text-[11px] leading-none font-medium whitespace-nowrap">
+                  {action.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="w-full grid grid-cols-6 gap-0.5 px-1">
+          {actions.map((action) => {
+            const Icon = action.icon;
+            const colorClass = action.active
+              ? 'text-[#2DD4DF] bg-[#00C2CB]/[0.12]'
               : action.accent
                 ? 'text-[#2DD4DF] hover:text-white'
-                : 'text-[#A9B3C1] hover:text-white';
-          return (
-            <button
-              key={action.id}
-              type="button"
-              onClick={action.onClick}
-              className={`min-w-[60px] flex-1 min-h-[48px] px-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 ${colorClass}`}
-            >
-              <Icon className="w-[18px] h-[18px] shrink-0" />
-              <span className="text-[11px] leading-none font-medium whitespace-nowrap">
-                {action.label}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+                : 'text-[#B4BECC] hover:text-white';
+            return (
+              <button
+                key={action.id}
+                type="button"
+                onClick={action.onClick}
+                className={`relative min-w-0 min-h-[48px] px-0.5 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer ${colorClass}`}
+              >
+                {action.active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-5 h-[2px] rounded-full bg-[#2DD4DF]"
+                  />
+                )}
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <span className="text-[10.5px] leading-none font-medium whitespace-nowrap truncate max-w-full">
+                  {action.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </nav>
   );
 }

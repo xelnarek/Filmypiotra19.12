@@ -152,7 +152,7 @@ export function MontageTimeline({
   return (
     <section
       aria-label="Oś czasu montażu"
-      className="shrink-0 bg-[#14161A] border border-white/[0.08] rounded-xl p-2 sm:p-2.5 space-y-2"
+      className="studio-card shrink-0 bg-[#13151A] border border-white/[0.08] rounded-2xl p-2 sm:p-2.5 space-y-2"
     >
       {/* Top Timeline Toolbar: Row 1 Sequences + Aspect | Row 2 Segment Actions + Zoom */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
@@ -289,7 +289,7 @@ export function MontageTimeline({
                 type="button"
                 onClick={onOpenSmartMontage}
                 title="Inteligentny Montażysta AI"
-                className="h-8 px-2.5 rounded-lg bg-[#1D2026] hover:bg-[#262A32] border border-[#00C2CB]/35 text-[#2DD4DF] text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                className="hidden lg:flex h-8 px-2.5 rounded-lg bg-[#1D2026] hover:bg-[#262A32] border border-[#00C2CB]/35 text-[#2DD4DF] text-xs font-semibold items-center gap-1 active:scale-95 cursor-pointer whitespace-nowrap transition-all"
               >
                 <Wand2 className="w-3.5 h-3.5 shrink-0" />
                 <span>Auto AI</span>

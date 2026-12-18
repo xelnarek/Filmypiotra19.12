@@ -203,24 +203,26 @@ export function SettingsView({
   };
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-[#0B0C0E]">
-      <div className="max-w-4xl mx-auto w-full px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar studio-scroll bg-[#0B0C0E]">
+      <div className="max-w-4xl mx-auto w-full px-4 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
         <div>
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-white">Projekt i chmura</h1>
-          <p className="text-xs sm:text-sm text-[#A9B3C1] mt-1">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-white tracking-tight">Projekt i chmura</h1>
+          <p className="text-xs sm:text-sm text-[#B4BECC] mt-1 leading-relaxed">
             Synchronizacja w chmurze, domyślne kadrowanie, miksowanie dźwięku oraz kopie zapasowe.
             Format i FPS zmienisz bezpośrednio na osi czasu oraz w eksporcie.
           </p>
         </div>
 
         {/* Multi-Project Hub with Save Destination Picker */}
-        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+        <section className="studio-card rounded-2xl bg-[#13151A] border border-white/[0.08] p-4 sm:p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <FolderOpen className="w-5 h-5 text-[#00C2CB] shrink-0" />
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="studio-icon-badge w-9 h-9 rounded-xl flex items-center justify-center shrink-0">
+                <FolderOpen className="w-4 h-4 text-[#2DD4DF]" />
+              </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold text-white">Moje projekty</h2>
-                <p className="text-xs text-[#A9B3C1] truncate">
+                <p className="text-xs text-[#B4BECC] truncate">
                   Bieżący zapis: {SAVE_DESTINATION_LABELS[currentSaveDestination]}
                 </p>
               </div>
@@ -301,13 +303,15 @@ export function SettingsView({
         </section>
 
         {/* Firebase Cloud Sync Section */}
-        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+        <section className="studio-card rounded-2xl bg-[#13151A] border border-white/[0.08] p-4 sm:p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Cloud className="w-5 h-5 text-[#00C2CB] shrink-0" />
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="studio-icon-badge w-9 h-9 rounded-xl flex items-center justify-center shrink-0">
+                <Cloud className="w-4 h-4 text-[#2DD4DF]" />
+              </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold text-white">Synchronizacja w chmurze</h2>
-                <p className="text-xs text-[#A9B3C1] truncate">
+                <p className="text-xs text-[#B4BECC] truncate">
                   {cloudUser
                     ? `${cloudUser.email || 'Konto Google'} · ${
                         cloudStatus === 'syncing'
@@ -469,7 +473,7 @@ export function SettingsView({
         </section>
 
         {/* Framing & Visual Defaults */}
-        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+        <section className="studio-card rounded-2xl bg-[#13151A] border border-white/[0.08] p-4 sm:p-5 space-y-4">
           <h2 className="font-display text-sm font-bold text-white">Domyślne kadrowanie i oprawa</h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -522,7 +526,7 @@ export function SettingsView({
         </section>
 
         {/* Audio & Playback Preferences (single-elevation divider layout) */}
-        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+        <section className="studio-card rounded-2xl bg-[#13151A] border border-white/[0.08] p-4 sm:p-5 space-y-4">
           <h2 className="font-display text-sm font-bold text-white">Miksowanie dźwięku</h2>
 
           <div className="divide-y divide-white/[0.06] text-xs">
@@ -629,7 +633,7 @@ export function SettingsView({
         </section>
 
         {/* Local Storage & JSON Backup */}
-        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+        <section className="studio-card rounded-2xl bg-[#13151A] border border-white/[0.08] p-4 sm:p-5 space-y-4">
           <div>
             <h2 className="font-display text-sm font-bold text-white">Pamięć lokalna i kopia JSON</h2>
             <p className="text-xs text-[#A9B3C1] mt-0.5">
@@ -695,7 +699,7 @@ export function SettingsView({
         </section>
 
         {/* Reset Zone */}
-        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+        <section className="studio-card rounded-2xl bg-[#13151A] border border-white/[0.08] p-4 sm:p-5 space-y-4">
           <div>
             <h2 className="font-display text-sm font-bold text-white">Zarządzanie projektem</h2>
             <p className="text-xs text-[#A9B3C1] mt-0.5">
