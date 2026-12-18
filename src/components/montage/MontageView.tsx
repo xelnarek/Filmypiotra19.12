@@ -1,0 +1,998 @@
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { Sliders, Layers, Film, Type, Mic, Palette, X } from 'lucide-react';
+import type {
+  AspectRatioMode,
+  AudioTrackItem,
+  ColorAdjustments,
+  ColorGradePreset,
+  MediaClip,
+  ProjectSettings,
+  ProjectState,
+  TextLayer,
+  TimelineItem
+} from '../../types/project';
+import {
+  computeColorFilterCss,
+  computeTimeRulerTicks,
+  computeTransitionVisual,
+  editAudioTrackInTimeline,
+  editSubtitleInTimeline,
+  getAudioTrackDuckFactor,
+  getAudioTrackFadeGain,
+  getTotalTimelineDuration,
+  resequenceTimelineItems,
+  snapTimeToTargets,
+  trimTimelineItemAtEdge,
+  type AudioTrackEditMode,
+  type SubtitleEditMode,
+  type TimelineTrimEdge
+} from '../../core/timelineEngine';
+import { MontagePreviewStage } from './MontagePreviewStage';
+import { MontageTimeline } from './MontageTimeline';
+import { ResourceBrowser, type ResourcePanelTab } from './ResourceBrowser';
+import { ClipInspector } from './ClipInspector';
+import { useStudioToast } from '../common/ToastContext';
+
+interface MontageViewProps {
+  project: ProjectState;
+  isImporting: boolean;
+  onImportFiles: (files: FileList | File[]) => Promise<void>;
+  onUpdateTimelineItem: (id: string, updates: Partial<TimelineItem>) => void;
+  onReplaceTimelineItems: (items: TimelineItem[]) => void;
+  onDeleteTimelineItem: (id: string) => void;
+  onDuplicateTimelineItem: (id: string) => void;
+  onMoveTimelineItemOrder: (fromIndex: number, toIndex: number) => void;
+  onSplitTimelineItem: (id: string, timelineTimeSec: number) => boolean;
+  onTrimToPlayhead: (id: string, playheadSec: number, edge: 'start' | 'end') => boolean;
+  onAddClipsToTimeline: (clips: MediaClip[]) => void;
+  onAddAudioTrack: (track: AudioTrackItem) => void;
+  onUpdateAudioTrack: (id: string, updates: Partial<AudioTrackItem>) => void;
+  onRemoveAudioTrack: (id: string) => void;
+  onSaveTextLayers: (layers: TextLayer[]) => void;
+  onSelectColorPreset: (preset: ColorGradePreset) => void;
+  onUpdateColorGrade: (updates: Partial<ColorAdjustments>) => void;
+  onChangeAspectRatio: (ratio: AspectRatioMode) => void;
+  onCreateSequence: (name: string, aspectRatio: AspectRatioMode) => void;
+  onSwitchSequence: (sequenceId: string) => void;
+  onDuplicateSequenceAsReels: () => void;
+  onDeleteSequence: (sequenceId: string) => boolean;
+  onUpdatePreviewVolume: (volume: number) => void;
+  onUpdateSettings: (updates: Partial<ProjectSettings>) => void;
+}
+
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isDesktop;
+}
+
+type MobileDockTab = 'timeline' | 'inspector' | 'media' | 'subtitles' | 'audio' | 'color';
+
+interface TrimDragState {
+  item: TimelineItem;
+  clip: MediaClip;
+  edge: TimelineTrimEdge;
+  startX: number;
+  secondsPerPixel: number;
+}
+
+interface AudioDragState {
+  track: AudioTrackItem;
+  mode: AudioTrackEditMode;
+  startX: number;
+  secondsPerPixel: number;
+}
+
+interface SubtitleDragState {
+  layer: TextLayer;
+  mode: SubtitleEditMode;
+  startX: number;
+  secondsPerPixel: number;
+  moved: boolean;
+}
+
+export function MontageView({
+  project,
+  onImportFiles,
+  onUpdateTimelineItem,
+  onReplaceTimelineItems,
+  onDeleteTimelineItem,
+  onDuplicateTimelineItem,
+  onMoveTimelineItemOrder,
+  onSplitTimelineItem,
+  onTrimToPlayhead,
+  onAddClipsToTimeline,
+  onAddAudioTrack,
+  onUpdateAudioTrack,
+  onRemoveAudioTrack,
+  onSaveTextLayers,
+  onSelectColorPreset,
+  onUpdateColorGrade,
+  onChangeAspectRatio,
+  onCreateSequence,
+  onSwitchSequence,
+  onDuplicateSequenceAsReels,
+  onDeleteSequence,
+  onUpdatePreviewVolume,
+  onUpdateSettings
+}: MontageViewProps) {
+  const toast = useStudioToast();
+  const isDesktop = useIsDesktop();
+
+  const clipMap = useMemo(
+    () => new Map<string, MediaClip>(project.mediaLibrary.map((c) => [c.id, c])),
+    [project.mediaLibrary]
+  );
+  const sortedItems = useMemo(
+    () => [...project.timelineItems].sort((a, b) => a.timelineStart - b.timelineStart),
+    [project.timelineItems]
+  );
+  const totalDuration = useMemo(() => getTotalTimelineDuration(sortedItems), [sortedItems]);
+
+  const [resourceTab, setResourceTab] = useState<ResourcePanelTab>('media');
+  const [mobileDockTab, setMobileDockTab] = useState<MobileDockTab>('timeline');
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(sortedItems[0]?.id || null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [volume, setVolume] = useState(project.settings.previewVolume ?? 0.9);
+  const [isMuted, setIsMuted] = useState(false);
+  const [timelineZoom, setTimelineZoom] = useState(100);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isScrubbingRuler, setIsScrubbingRuler] = useState(false);
+  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [isNewSeqOpen, setIsNewSeqOpen] = useState(false);
+  const [newSeqName, setNewSeqName] = useState('');
+  const [newSeqAspect, setNewSeqAspect] = useState<AspectRatioMode>('16:9');
+  const [trimPreview, setTrimPreview] = useState<{
+    itemId: string;
+    updates: Pick<TimelineItem, 'sourceStart' | 'sourceEnd' | 'duration'>;
+  } | null>(null);
+  const [audioPreview, setAudioPreview] = useState<{
+    trackId: string;
+    updates: Pick<AudioTrackItem, 'timelineStart' | 'duration' | 'sourceDuration'>;
+  } | null>(null);
+  const [subtitlePreview, setSubtitlePreview] = useState<{
+    layerId: string;
+    updates: Pick<TextLayer, 'timelineStart' | 'duration'>;
+  } | null>(null);
+
+  const quickImportRef = useRef<HTMLInputElement>(null);
+  const playerBoxRef = useRef<HTMLDivElement>(null);
+  const videoTrackRef = useRef<HTMLDivElement>(null);
+  const subtitleTrackRef = useRef<HTMLDivElement>(null);
+  const audioTrackLaneRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const trimDragRef = useRef<TrimDragState | null>(null);
+  const audioDragRef = useRef<AudioDragState | null>(null);
+  const subtitleDragRef = useRef<SubtitleDragState | null>(null);
+  const audioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const rafRef = useRef<number | null>(null);
+  const lastTickRef = useRef<number>(0);
+  const lastUiTickRef = useRef<number>(0);
+  const playbackTimeRef = useRef(0);
+  const lastLoadedSrcRef = useRef<string>('');
+
+  useEffect(() => {
+    setVolume(project.settings.previewVolume ?? 0.9);
+  }, [project.settings.previewVolume]);
+
+  useEffect(() => {
+    if (sortedItems.length === 0) {
+      if (selectedItemId !== null) setSelectedItemId(null);
+    } else if (!selectedItemId || !sortedItems.some((i) => i.id === selectedItemId)) {
+      setSelectedItemId(sortedItems[0].id);
+    }
+  }, [sortedItems, selectedItemId]);
+
+  useEffect(() => {
+    if (totalDuration === 0) {
+      setCurrentTime(0);
+      setIsPlaying(false);
+    } else if (currentTime > totalDuration) {
+      setCurrentTime(Math.max(0, totalDuration - 0.05));
+    }
+  }, [totalDuration, currentTime]);
+
+  const selectedItem = sortedItems.find((i) => i.id === selectedItemId) || null;
+  const selectedClip = selectedItem ? clipMap.get(selectedItem.clipId) || null : null;
+  const selectedIdx = sortedItems.findIndex((i) => i.id === selectedItemId);
+
+  const displayItems = useMemo(() => {
+    if (!trimPreview) return sortedItems;
+    return resequenceTimelineItems(
+      sortedItems.map((item) =>
+        item.id === trimPreview.itemId ? { ...item, ...trimPreview.updates } : item
+      ),
+      true
+    );
+  }, [sortedItems, trimPreview]);
+
+  const displayDuration = useMemo(() => getTotalTimelineDuration(displayItems), [displayItems]);
+  const displayCurrentTime = Math.min(currentTime, displayDuration);
+  const displayAudioTracks = useMemo(
+    () =>
+      project.audioTracks.map((track) =>
+        track.id === audioPreview?.trackId ? { ...track, ...audioPreview.updates } : track
+      ),
+    [project.audioTracks, audioPreview]
+  );
+  const displaySubtitles = useMemo(
+    () =>
+      project.textLayers.map((layer) =>
+        layer.id === subtitlePreview?.layerId ? { ...layer, ...subtitlePreview.updates } : layer
+      ),
+    [project.textLayers, subtitlePreview]
+  );
+
+  const snapTargets = useMemo(() => {
+    const pts = [0];
+    sortedItems.forEach((it) => {
+      pts.push(it.timelineStart, it.timelineStart + it.duration);
+    });
+    return pts;
+  }, [sortedItems]);
+
+  const activeItem = useMemo(() => {
+    if (sortedItems.length === 0) return undefined;
+    return (
+      sortedItems.find(
+        (item) => currentTime >= item.timelineStart && currentTime < item.timelineStart + item.duration
+      ) || sortedItems[sortedItems.length - 1]
+    );
+  }, [sortedItems, currentTime]);
+
+  const activeClip = activeItem ? clipMap.get(activeItem.clipId) : undefined;
+  const activeSourceUrl = activeClip ? activeClip.objectUrl || activeClip.thumbnailUrl : '';
+
+  const activeSubs = useMemo(
+    () =>
+      displaySubtitles.filter(
+        (tl) => currentTime >= tl.timelineStart && currentTime < tl.timelineStart + tl.duration
+      ),
+    [displaySubtitles, currentTime]
+  );
+
+  const activeTitleCard = useMemo(() => {
+    if (!activeItem?.titleCard?.enabled) return null;
+    const offset = currentTime - activeItem.timelineStart;
+    return offset >= 0 && offset < activeItem.titleCard.duration ? activeItem.titleCard : null;
+  }, [activeItem, currentTime]);
+
+  const activeOutroCard = useMemo(() => {
+    if (!activeItem?.outroCard?.enabled) return null;
+    const offset = currentTime - activeItem.timelineStart;
+    return offset >= Math.max(0, activeItem.duration - activeItem.outroCard.duration)
+      ? activeItem.outroCard
+      : null;
+  }, [activeItem, currentTime]);
+
+  const transitionVisual = useMemo(
+    () => computeTransitionVisual(activeItem, currentTime),
+    [activeItem, currentTime]
+  );
+  const combinedFilterCss = useMemo(
+    () => computeColorFilterCss(project.settings.colorGrade, activeItem?.colorAdjustments),
+    [project.settings.colorGrade, activeItem?.colorAdjustments]
+  );
+  const timeRulerTicks = useMemo(
+    () => computeTimeRulerTicks(displayDuration, timelineZoom),
+    [displayDuration, timelineZoom]
+  );
+  const trackMinWidthPx = Math.max(560, sortedItems.length * 76);
+
+  const handleSeek = useCallback(
+    (timeSec: number) => {
+      const clamped = Math.max(0, Math.min(totalDuration || 0, timeSec));
+      playbackTimeRef.current = clamped;
+      setCurrentTime(clamped);
+    },
+    [totalDuration]
+  );
+
+  // Playback loop (30 Hz UI updates, native media playback)
+  useEffect(() => {
+    if (!isPlaying) {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      playbackTimeRef.current = currentTime;
+      if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+      audioElsRef.current.forEach((el) => {
+        if (!el.paused) el.pause();
+      });
+      return;
+    }
+
+    lastTickRef.current = performance.now();
+    lastUiTickRef.current = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTickRef.current) / 1000);
+      lastTickRef.current = now;
+      const nextTime = playbackTimeRef.current + dt;
+
+      if (nextTime >= totalDuration) {
+        playbackTimeRef.current = 0;
+        setCurrentTime(0);
+        setIsPlaying(false);
+        return;
+      }
+
+      playbackTimeRef.current = nextTime;
+      if (now - lastUiTickRef.current >= 32) {
+        lastUiTickRef.current = now;
+        setCurrentTime(nextTime);
+      }
+      rafRef.current = requestAnimationFrame(step);
+    };
+
+    rafRef.current = requestAnimationFrame(step);
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
+  }, [isPlaying, totalDuration]);
+
+  // Synchronize active <video> element
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !activeClip || activeClip.type !== 'video' || !activeItem) return;
+    if (lastLoadedSrcRef.current !== activeSourceUrl && activeSourceUrl) {
+      lastLoadedSrcRef.current = activeSourceUrl;
+      vid.src = activeSourceUrl;
+    }
+    const targetSrcTime =
+      activeItem.sourceStart + Math.max(0, currentTime - activeItem.timelineStart) * (activeItem.speed || 1);
+    vid.playbackRate = Math.max(0.25, Math.min(4, activeItem.speed || 1));
+    vid.volume = isMuted || activeItem.muted ? 0 : Math.min(1, volume * (activeItem.volume ?? 1));
+    if (Math.abs(vid.currentTime - targetSrcTime) > (isPlaying ? 0.35 : 0.08)) {
+      try {
+        vid.currentTime = Math.max(0, Math.min(activeClip.duration - 0.02, targetSrcTime));
+      } catch {}
+    }
+    if (isPlaying && vid.paused) {
+      void vid.play().catch(() => {});
+    } else if (!isPlaying && !vid.paused) {
+      vid.pause();
+    }
+  }, [activeClip, activeItem, activeSourceUrl, currentTime, isPlaying, isMuted, volume]);
+
+  // Synchronize audio tracks
+  useEffect(() => {
+    const activeIds = new Set(project.audioTracks.map((t) => t.id));
+    audioElsRef.current.forEach((el, id) => {
+      if (!activeIds.has(id)) {
+        el.pause();
+        el.src = '';
+        audioElsRef.current.delete(id);
+      }
+    });
+
+    const voiceActive = project.audioTracks.some(
+      (t) =>
+        t.trackType === 'voiceover' &&
+        !t.muted &&
+        currentTime >= t.timelineStart &&
+        currentTime < t.timelineStart + t.duration
+    );
+
+    project.audioTracks.forEach((track) => {
+      if (!track.objectUrl) return;
+      let el = audioElsRef.current.get(track.id);
+      if (!el) {
+        el = new Audio(track.objectUrl);
+        audioElsRef.current.set(track.id, el);
+      } else if (el.src !== track.objectUrl) {
+        el.src = track.objectUrl;
+      }
+
+      const elapsed = currentTime - track.timelineStart;
+      const inRange = !track.muted && elapsed >= 0 && elapsed < track.duration;
+      const duckFactor = getAudioTrackDuckFactor(track, voiceActive, project.settings);
+      const fadeGain = inRange ? getAudioTrackFadeGain(track, elapsed) : 0;
+      el.volume = isMuted ? 0 : Math.min(1, volume * track.volume * duckFactor * fadeGain);
+
+      if (isPlaying && inRange) {
+        if (Math.abs(el.currentTime - elapsed) > 0.35) {
+          try {
+            el.currentTime = elapsed;
+          } catch {}
+        }
+        if (el.paused) void el.play().catch(() => {});
+      } else if (!el.paused) {
+        el.pause();
+      }
+    });
+  }, [project.audioTracks, project.settings.audioDucking, project.settings.duckingIntensity, currentTime, isPlaying, isMuted, volume]);
+
+  const handleSplitAtPlayhead = useCallback(() => {
+    if (!activeItem) return;
+    const ok = onSplitTimelineItem(activeItem.id, currentTime);
+    if (ok) toast.showSuccess('Rozdzielono ujęcie w miejscu kursora.');
+    else toast.showInfo('Przesuń kursor wewnątrz klipu (min. 0.2 s od krawędzi).');
+  }, [activeItem, currentTime, onSplitTimelineItem, toast]);
+
+  const handleTrimEdgeToPlayhead = useCallback(
+    (edge: 'start' | 'end') => {
+      if (!activeItem) return;
+      const ok = onTrimToPlayhead(activeItem.id, currentTime, edge);
+      if (ok) toast.showSuccess(edge === 'start' ? 'Przycięto początek do kursora.' : 'Przycięto koniec do kursora.');
+      else toast.showInfo('Ustaw kursor wewnątrz zaznaczonego ujęcia.');
+    },
+    [activeItem, currentTime, onTrimToPlayhead, toast]
+  );
+
+  // Editor keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (totalDuration > 0) setIsPlaying((p) => !p);
+      } else if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleSplitAtPlayhead();
+      } else if (e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        handleTrimEdgeToPlayhead('start');
+      } else if (e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        handleTrimEdgeToPlayhead('end');
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selectedItemId) {
+        e.preventDefault();
+        onDuplicateTimelineItem(selectedItemId);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedItemId) {
+        e.preventDefault();
+        onDeleteTimelineItem(selectedItemId);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSeek(currentTime - (e.shiftKey ? 1 : 1 / 30));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSeek(currentTime + (e.shiftKey ? 1 : 1 / 30));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [totalDuration, selectedItemId, currentTime, handleSplitAtPlayhead, handleTrimEdgeToPlayhead, onDuplicateTimelineItem, onDeleteTimelineItem, handleSeek]);
+
+  const handleTrackPointerSeek = (clientX: number, rect: DOMRect) => {
+    if (displayDuration <= 0 || rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const rawTime = ratio * displayDuration;
+    const snapped = snapTimeToTargets(rawTime, snapTargets, Math.max(0.08, displayDuration * 0.008));
+    handleSeek(snapped.time);
+  };
+
+  // Timeline video/image trim handlers
+  const beginTimelineTrim = (
+    event: React.PointerEvent<HTMLDivElement>,
+    item: TimelineItem,
+    clip: MediaClip,
+    edge: TimelineTrimEdge
+  ) => {
+    event.stopPropagation();
+    const width = videoTrackRef.current?.getBoundingClientRect().width || 600;
+    trimDragRef.current = {
+      item,
+      clip,
+      edge,
+      startX: event.clientX,
+      secondsPerPixel: displayDuration > 0 ? displayDuration / width : 0.02
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const previewTimelineTrim = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = trimDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    const deltaSec = (event.clientX - drag.startX) * drag.secondsPerPixel;
+    const updates = trimTimelineItemAtEdge(drag.item, drag.clip, drag.edge, deltaSec);
+    setTrimPreview({ itemId: drag.item.id, updates });
+  };
+
+  const finishTimelineTrim = (event: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = trimDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (commit && trimPreview && trimPreview.itemId === drag.item.id) {
+      onUpdateTimelineItem(drag.item.id, trimPreview.updates);
+    }
+    trimDragRef.current = null;
+    setTrimPreview(null);
+  };
+
+  const nudgeTimelineTrim = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    item: TimelineItem,
+    clip: MediaClip,
+    edge: TimelineTrimEdge
+  ) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const step = event.shiftKey ? 1 : 0.2;
+    const delta = event.key === 'ArrowRight' ? step : -step;
+    onUpdateTimelineItem(item.id, trimTimelineItemAtEdge(item, clip, edge, delta));
+  };
+
+  // Audio drag/trim handlers
+  const beginAudioEdit = (
+    event: React.PointerEvent<HTMLDivElement>,
+    track: AudioTrackItem,
+    mode: AudioTrackEditMode
+  ) => {
+    event.stopPropagation();
+    const width = audioTrackLaneRef.current?.getBoundingClientRect().width || 600;
+    audioDragRef.current = {
+      track,
+      mode,
+      startX: event.clientX,
+      secondsPerPixel: displayDuration > 0 ? displayDuration / width : 0.02
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const previewAudioEdit = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = audioDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    const deltaSec = (event.clientX - drag.startX) * drag.secondsPerPixel;
+    const updates = editAudioTrackInTimeline(drag.track, drag.mode, deltaSec, displayDuration);
+    setAudioPreview({ trackId: drag.track.id, updates });
+  };
+
+  const finishAudioEdit = (event: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = audioDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (commit && audioPreview && audioPreview.trackId === drag.track.id) {
+      onUpdateAudioTrack(drag.track.id, audioPreview.updates);
+    }
+    audioDragRef.current = null;
+    setAudioPreview(null);
+  };
+
+  const nudgeAudioTrack = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    track: AudioTrackItem,
+    mode: AudioTrackEditMode
+  ) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const step = event.shiftKey ? 1 : 0.2;
+    const delta = event.key === 'ArrowRight' ? step : -step;
+    onUpdateAudioTrack(track.id, editAudioTrackInTimeline(track, mode, delta, displayDuration));
+  };
+
+  // Interactive T1 subtitle move & trim handlers
+  const beginSubtitleEdit = (
+    event: React.PointerEvent<HTMLDivElement>,
+    layer: TextLayer,
+    mode: SubtitleEditMode
+  ) => {
+    event.stopPropagation();
+    const width = subtitleTrackRef.current?.getBoundingClientRect().width || 600;
+    subtitleDragRef.current = {
+      layer,
+      mode,
+      startX: event.clientX,
+      secondsPerPixel: displayDuration > 0 ? displayDuration / width : 0.02,
+      moved: false
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const previewSubtitleEdit = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = subtitleDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    const dx = event.clientX - drag.startX;
+    if (!drag.moved && Math.abs(dx) < 4) return;
+    drag.moved = true;
+    const deltaSec = dx * drag.secondsPerPixel;
+    const updates = editSubtitleInTimeline(drag.layer, drag.mode, deltaSec, displayDuration);
+    setSubtitlePreview({ layerId: drag.layer.id, updates });
+  };
+
+  const finishSubtitleEdit = (event: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = subtitleDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (commit) {
+      if (drag.moved && subtitlePreview && subtitlePreview.layerId === drag.layer.id) {
+        onSaveTextLayers(
+          project.textLayers.map((l) =>
+            l.id === drag.layer.id ? { ...l, ...subtitlePreview.updates } : l
+          )
+        );
+      } else if (!drag.moved && drag.mode === 'move') {
+        handleSeek(drag.layer.timelineStart);
+        openPanelTab('subtitles');
+      }
+    }
+    subtitleDragRef.current = null;
+    setSubtitlePreview(null);
+  };
+
+  const nudgeSubtitleLayer = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    layer: TextLayer,
+    mode: SubtitleEditMode
+  ) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const step = event.shiftKey ? 1 : 0.2;
+    const delta = event.key === 'ArrowRight' ? step : -step;
+    const updates = editSubtitleInTimeline(layer, mode, delta, displayDuration);
+    onSaveTextLayers(
+      project.textLayers.map((l) => (l.id === layer.id ? { ...l, ...updates } : l))
+    );
+  };
+
+  const handleToggleFullscreen = () => {
+    const el = playerBoxRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      void el.requestFullscreen?.().then(() => setIsFullscreen(true)).catch(() => {});
+    } else {
+      void document.exitFullscreen?.().then(() => setIsFullscreen(false)).catch(() => {});
+    }
+  };
+
+  const openPanelTab = (tab: ResourcePanelTab) => {
+    setResourceTab(tab);
+    setMobileDockTab(tab);
+  };
+
+  const sharedResourceBrowser = (
+    <ResourceBrowser
+      project={project}
+      selectedItem={selectedItem}
+      selectedClip={selectedClip}
+      activeTab={resourceTab}
+      onTabChange={openPanelTab}
+      currentTime={currentTime}
+      onSeek={handleSeek}
+      onAddClipToTimeline={(clip) => {
+        onAddClipsToTimeline([clip]);
+        toast.showSuccess(`Dodano „${clip.name}” na oś czasu.`);
+      }}
+      onImportClick={() => quickImportRef.current?.click()}
+      onSelectColorPreset={onSelectColorPreset}
+      onUpdateColorGrade={onUpdateColorGrade}
+      onSaveTextLayers={onSaveTextLayers}
+      onAddAudioTrack={onAddAudioTrack}
+      onUpdateAudioTrack={onUpdateAudioTrack}
+      onRemoveAudioTrack={onRemoveAudioTrack}
+      onReplaceTimelineItems={onReplaceTimelineItems}
+      onUpdateSettings={onUpdateSettings}
+    />
+  );
+
+  const sharedInspector = (
+    <ClipInspector
+      selectedItem={selectedItem}
+      selectedClip={selectedClip}
+      canMovePrev={selectedIdx > 0}
+      canMoveNext={selectedIdx >= 0 && selectedIdx < sortedItems.length - 1}
+      onUpdateItem={onUpdateTimelineItem}
+      onDeleteItem={onDeleteTimelineItem}
+      onDuplicateItem={onDuplicateTimelineItem}
+      onMoveOrder={(dir) => {
+        if (selectedIdx === -1) return;
+        const target = dir === 'prev' ? selectedIdx - 1 : selectedIdx + 1;
+        onMoveTimelineItemOrder(selectedIdx, target);
+      }}
+      onApplyDurationToAllImages={(durationSec) => {
+        onReplaceTimelineItems(
+          sortedItems.map((item) => {
+            const c = clipMap.get(item.clipId);
+            return c?.type === 'image' ? { ...item, duration: durationSec, sourceEnd: durationSec } : item;
+          })
+        );
+        toast.showSuccess(`Ustawiono ${durationSec.toFixed(1)}s dla wszystkich zdjęć.`);
+      }}
+    />
+  );
+
+  const timelineEl = (
+    <MontageTimeline
+      project={project}
+      clipMap={clipMap}
+      displayItems={displayItems}
+      displayDuration={displayDuration}
+      displayCurrentTime={displayCurrentTime}
+      displayAudioTracks={displayAudioTracks}
+      displaySubtitles={displaySubtitles}
+      selectedItemId={selectedItemId}
+      timelineZoom={timelineZoom}
+      trackMinWidthPx={trackMinWidthPx}
+      timeRulerTicks={timeRulerTicks}
+      isScrubbingRuler={isScrubbingRuler}
+      draggedIdx={draggedIdx}
+      dragOverIdx={dragOverIdx}
+      videoTrackRef={videoTrackRef}
+      subtitleTrackRef={subtitleTrackRef}
+      audioTrackLaneRef={audioTrackLaneRef}
+      aspectMode={project.settings.aspectRatio}
+      targetFps={project.settings.targetFps}
+      onZoomChange={setTimelineZoom}
+      onSelectItem={(id, seekStart) => {
+        setSelectedItemId(id);
+        if (seekStart !== undefined) {
+          const clicked = project.timelineItems.find((item) => item.id === id);
+          if (clicked && clicked.transitionIn !== 'cut') {
+            const transitionDur = Math.min(clicked.transitionDuration || 0.5, clicked.duration * 0.45);
+            handleSeek(clicked.timelineStart + Math.min(transitionDur + 0.05, clicked.duration * 0.48));
+          } else {
+            handleSeek(seekStart);
+          }
+        }
+      }}
+      onSeekPointer={handleTrackPointerSeek}
+      onSetScrubbing={setIsScrubbingRuler}
+      onSplitAtPlayhead={handleSplitAtPlayhead}
+      onTrimStartToPlayhead={() => handleTrimEdgeToPlayhead('start')}
+      onTrimEndToPlayhead={() => handleTrimEdgeToPlayhead('end')}
+      onDuplicateSelected={() => selectedItemId && onDuplicateTimelineItem(selectedItemId)}
+      onDeleteSelected={() => selectedItemId && onDeleteTimelineItem(selectedItemId)}
+      onImportClick={() => quickImportRef.current?.click()}
+      onChangeAspectRatio={onChangeAspectRatio}
+      onSwitchSequence={onSwitchSequence}
+      onOpenNewSequence={() => setIsNewSeqOpen(true)}
+      onDuplicateAsReels={onDuplicateSequenceAsReels}
+      onDeleteSequence={onDeleteSequence}
+      onOpenSubtitlesTab={() => openPanelTab('subtitles')}
+      onOpenAudioTab={() => openPanelTab('audio')}
+      onSetDraggedIdx={setDraggedIdx}
+      onSetDragOverIdx={setDragOverIdx}
+      onDropReorder={(from, to) => {
+        onMoveTimelineItemOrder(from, to);
+        toast.showSuccess(`Przeniesiono ujęcie na pozycję #${to + 1}.`);
+      }}
+      onBeginTrim={beginTimelineTrim}
+      onPreviewTrim={previewTimelineTrim}
+      onFinishTrim={finishTimelineTrim}
+      onNudgeTrim={nudgeTimelineTrim}
+      onBeginSubtitle={beginSubtitleEdit}
+      onPreviewSubtitle={previewSubtitleEdit}
+      onFinishSubtitle={finishSubtitleEdit}
+      onNudgeSubtitle={nudgeSubtitleLayer}
+      onBeginAudio={beginAudioEdit}
+      onPreviewAudio={previewAudioEdit}
+      onFinishAudio={finishAudioEdit}
+      onNudgeAudio={nudgeAudioTrack}
+      onSeekTime={handleSeek}
+      isTrimmingItemId={trimDragRef.current?.item.id || null}
+      activeSubtitleId={subtitleDragRef.current?.layer.id || subtitlePreview?.layerId || null}
+    />
+  );
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col gap-2 p-2 sm:p-3 overflow-hidden">
+      <input
+        ref={quickImportRef}
+        type="file"
+        multiple
+        accept="video/*,image/*,audio/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp,.mp3,.wav,.m4a"
+        onChange={(e) => {
+          if (e.target.files?.length) void onImportFiles(e.target.files);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+
+      {isDesktop ? (
+        <>
+          {/* DESKTOP 3-PANE WORKSPACE */}
+          <div className="flex flex-1 min-h-0 gap-2.5 overflow-hidden">
+            <div className="w-[292px] xl:w-[324px] shrink-0 min-h-0">{sharedResourceBrowser}</div>
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+              <MontagePreviewStage
+                playerBoxRef={playerBoxRef}
+                videoRef={videoRef}
+                aspectMode={project.settings.aspectRatio}
+                letterbox={project.settings.letterbox}
+                watermarkText={project.settings.watermarkText}
+                vignette={project.settings.colorGrade.vignette}
+                activeItem={activeItem}
+                activeClip={activeClip}
+                activeSourceUrl={activeSourceUrl}
+                combinedFilterCss={combinedFilterCss}
+                transitionVisual={transitionVisual}
+                activeSubs={activeSubs}
+                activeTitleCard={activeTitleCard}
+                activeOutroCard={activeOutroCard}
+                currentTime={currentTime}
+                totalDuration={totalDuration}
+                isPlaying={isPlaying}
+                isFullscreen={isFullscreen}
+                volume={volume}
+                isMuted={isMuted}
+                hasClips={sortedItems.length > 0}
+                onTogglePlay={() => setIsPlaying((p) => !p)}
+                onStop={() => {
+                  setIsPlaying(false);
+                  handleSeek(0);
+                }}
+                onToggleFullscreen={handleToggleFullscreen}
+                onToggleMute={() => setIsMuted((m) => !m)}
+                onVolumeChange={(v) => {
+                  setIsMuted(false);
+                  setVolume(v);
+                  onUpdatePreviewVolume(v);
+                }}
+                onImportClick={() => quickImportRef.current?.click()}
+                onUpdateItemFraming={onUpdateTimelineItem}
+              />
+            </div>
+            <div className="w-[268px] xl:w-[296px] shrink-0 min-h-0">{sharedInspector}</div>
+          </div>
+
+          {/* Desktop Timeline */}
+          <div>{timelineEl}</div>
+        </>
+      ) : (
+        /* MOBILE STACKED PREVIEW + THUMB DOCK */
+        <div className="flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
+          <div className="shrink-0 h-[36dvh] min-h-[205px] max-h-[300px] flex flex-col">
+            <MontagePreviewStage
+              playerBoxRef={playerBoxRef}
+              videoRef={videoRef}
+              aspectMode={project.settings.aspectRatio}
+              letterbox={project.settings.letterbox}
+              watermarkText={project.settings.watermarkText}
+              vignette={project.settings.colorGrade.vignette}
+              activeItem={activeItem}
+              activeClip={activeClip}
+              activeSourceUrl={activeSourceUrl}
+              combinedFilterCss={combinedFilterCss}
+              transitionVisual={transitionVisual}
+              activeSubs={activeSubs}
+              activeTitleCard={activeTitleCard}
+              activeOutroCard={activeOutroCard}
+              currentTime={currentTime}
+              totalDuration={totalDuration}
+              isPlaying={isPlaying}
+              isFullscreen={isFullscreen}
+              volume={volume}
+              isMuted={isMuted}
+              hasClips={sortedItems.length > 0}
+              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onStop={() => {
+                setIsPlaying(false);
+                handleSeek(0);
+              }}
+              onToggleFullscreen={handleToggleFullscreen}
+              onToggleMute={() => setIsMuted((m) => !m)}
+              onVolumeChange={(v) => {
+                setIsMuted(false);
+                setVolume(v);
+                onUpdatePreviewVolume(v);
+              }}
+              onImportClick={() => quickImportRef.current?.click()}
+              onUpdateItemFraming={onUpdateTimelineItem}
+            />
+          </div>
+
+          {/* Mobile Dock Tabs */}
+          <div className="grid grid-cols-6 gap-1 bg-[#14161A] border border-white/[0.08] rounded-xl p-1 shrink-0">
+            {(
+              [
+                { id: 'timeline', label: 'Oś', icon: Layers },
+                { id: 'inspector', label: 'Klip', icon: Sliders },
+                { id: 'media', label: 'Media', icon: Film },
+                { id: 'subtitles', label: 'Tekst', icon: Type },
+                { id: 'audio', label: 'Audio', icon: Mic },
+                { id: 'color', label: 'Kolor', icon: Palette }
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = mobileDockTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setMobileDockTab(tab.id);
+                    if (tab.id !== 'timeline' && tab.id !== 'inspector') {
+                      setResourceTab(tab.id);
+                    }
+                  }}
+                  className={`min-h-[44px] rounded-lg flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                    active ? 'bg-[#00C2CB]/[0.12] text-[#00C2CB] font-semibold' : 'text-[#A9B3C1] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+            {mobileDockTab === 'timeline' && timelineEl}
+            {mobileDockTab === 'inspector' && sharedInspector}
+            {mobileDockTab !== 'timeline' && mobileDockTab !== 'inspector' && sharedResourceBrowser}
+          </div>
+        </div>
+      )}
+
+      {/* New Sequence Modal */}
+      {isNewSeqOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Nowa sekwencja"
+          className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setIsNewSeqOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[#14161A] border border-white/[0.1] rounded-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-white">Nowa sekwencja</h2>
+              <button
+                type="button"
+                onClick={() => setIsNewSeqOpen(false)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-[#A9B3C1] hover:text-white cursor-pointer"
+                aria-label="Zamknij"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <input
+                type="text"
+                value={newSeqName}
+                onChange={(e) => setNewSeqName(e.target.value)}
+                placeholder="np. Wersja skrócona"
+                className="w-full h-10 px-3 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-white focus:border-[#00C2CB] focus:outline-none"
+              />
+              <select
+                value={newSeqAspect}
+                onChange={(e) => setNewSeqAspect(e.target.value as AspectRatioMode)}
+                className="w-full h-10 px-3 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-white focus:border-[#00C2CB] focus:outline-none"
+              >
+                <option value="16:9">16:9 (Poziomo)</option>
+                <option value="9:16">9:16 (Pionowo / Reels)</option>
+                <option value="1:1">1:1 (Kwadrat)</option>
+                <option value="4:3">4:3 (Klasyczny)</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onCreateSequence(newSeqName, newSeqAspect);
+                setNewSeqName('');
+                setIsNewSeqOpen(false);
+                toast.showSuccess('Utworzono nową sekwencję.');
+              }}
+              className="w-full h-10 rounded-lg bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold cursor-pointer"
+            >
+              Utwórz sekwencję
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

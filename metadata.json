@@ -1,0 +1,10 @@
+{
+  "name": "filmy piotra 18.12",
+  "description": "",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,427 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  where,
+  writeBatch
+} from 'firebase/firestore';
+import { signInWithPopup, signOut } from 'firebase/auth';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
+import type {
+  AudioTrackItem,
+  CloudExportRecord,
+  CloudProjectSummary,
+  MediaClip,
+  ProjectSequence,
+  ProjectState,
+  TextLayer,
+  TimelineItem
+} from '../types/project';
+import {
+  getTotalTimelineDuration,
+  migrateProjectToLatest,
+  sanitizeProjectForStorage
+} from '../core/timelineEngine';
+import {
+  resolveBundledSampleMediaUrl,
+  resolveBundledSampleThumbnailUrl
+} from '../core/demoProject';
+
+function safeId(raw: string, fallbackPrefix: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return cleaned || `${fallbackPrefix}_${Date.now()}`;
+}
+
+function clampString(value: string | undefined, maxLen: number, fallback = ''): string {
+  const trimmed = (value || fallback).trim();
+  return trimmed.slice(0, maxLen);
+}
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof val === 'string') return val;
+  return new Date().toISOString();
+}
+
+export async function signInCloudUser() {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutCloudUser() {
+  await signOut(auth);
+}
+
+function stripItemForCloud(item: TimelineItem) {
+  return {
+    id: safeId(item.id, 'ti'),
+    clipId: safeId(item.clipId, 'clip'),
+    trackId: item.trackId || 'v1',
+    sourceStart: Number(item.sourceStart) || 0,
+    sourceEnd: Number(item.sourceEnd) || 1,
+    timelineStart: Number(item.timelineStart) || 0,
+    duration: Math.max(0.2, Number(item.duration) || 1),
+    speed: Math.max(0.25, Math.min(4, Number(item.speed) || 1)),
+    volume: Math.max(0, Math.min(2, Number(item.volume ?? 1))),
+    muted: Boolean(item.muted),
+    fitMode: item.fitMode || 'fit',
+    scale: Number(item.scale) || 1,
+    ...(typeof item.panX === 'number' && Number.isFinite(item.panX)
+      ? { panX: Math.max(-0.5, Math.min(0.5, Number(item.panX.toFixed(4)))) }
+      : {}),
+    ...(typeof item.panY === 'number' && Number.isFinite(item.panY)
+      ? { panY: Math.max(-0.5, Math.min(0.5, Number(item.panY.toFixed(4)))) }
+      : {}),
+    ...(item.kenBurns ? { kenBurns: item.kenBurns } : {}),
+    rotation: item.rotation || 0,
+    transitionIn: item.transitionIn || 'cut',
+    transitionOut: item.transitionOut || 'cut',
+    transitionDuration: Number(item.transitionDuration) || 0.5,
+    ...(item.colorAdjustments ? { colorAdjustments: item.colorAdjustments } : {}),
+    ...(item.titleCard ? { titleCard: item.titleCard } : {}),
+    ...(item.outroCard ? { outroCard: item.outroCard } : {})
+  };
+}
+
+function stripAudioForCloud(track: AudioTrackItem) {
+  return {
+    id: safeId(track.id, 'au'),
+    name: clampString(track.name, 160, 'Audio'),
+    trackType: track.trackType === 'voiceover' ? 'voiceover' : 'music',
+    duration: Math.max(0, Number(track.duration) || 0),
+    ...(track.sourceDuration ? { sourceDuration: Number(track.sourceDuration) } : {}),
+    ...(track.mediaClipId ? { mediaClipId: safeId(track.mediaClipId, 'clip') } : {}),
+    timelineStart: Math.max(0, Number(track.timelineStart) || 0),
+    volume: Math.max(0, Math.min(2, Number(track.volume ?? 0.8))),
+    fadeIn: Math.max(0, Number(track.fadeIn) || 0),
+    fadeOut: Math.max(0, Number(track.fadeOut) || 0),
+    muted: Boolean(track.muted)
+  };
+}
+
+function stripTextForCloud(layer: TextLayer) {
+  return {
+    id: safeId(layer.id, 'txt'),
+    text: clampString(layer.text, 500, ''),
+    style: layer.style || 'cinematic',
+    timelineStart: Math.max(0, Number(layer.timelineStart) || 0),
+    duration: Math.max(0.2, Number(layer.duration) || 2),
+    positionY: Math.max(0.1, Math.min(0.95, Number(layer.positionY) || 0.85)),
+    fontSize: Math.max(12, Math.min(72, Number(layer.fontSize) || 22)),
+    color: clampString(layer.color, 32, '#FFFFFF'),
+    backgroundColor: clampString(layer.backgroundColor, 64, 'rgba(13,15,18,0.72)')
+  };
+}
+
+export async function syncProjectToCloud(project: ProjectState): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const uid = user.uid;
+  const projectId = safeId(project.id, 'proj');
+  const projectPath = `users/${uid}/projects/${projectId}`;
+
+  const clean = sanitizeProjectForStorage(project);
+  const totalDurationSec = Number(getTotalTimelineDuration(clean.timelineItems).toFixed(2));
+  const projectRef = doc(db, 'users', uid, 'projects', projectId);
+
+  try {
+    const existingSnap = await getDoc(projectRef);
+    const basePayload: Record<string, unknown> = {
+      ownerId: uid,
+      name: clampString(clean.name, 120, 'Nowy Projekt'),
+      activeSequenceId: safeId(clean.activeSequenceId, 'seq'),
+      aspectRatio: clean.settings.aspectRatio,
+      clipCount: Math.min(2000, clean.mediaLibrary.length),
+      totalDurationSec: Math.min(86400, Math.max(0, totalDurationSec)),
+      settings: clean.settings,
+      updatedAt: serverTimestamp()
+    };
+    if (clean.driveFolderId) {
+      basePayload.driveFolderId = clampString(clean.driveFolderId, 200);
+    }
+
+    if (existingSnap.exists()) {
+      await setDoc(projectRef, { ...basePayload, createdAt: existingSnap.data().createdAt });
+    } else {
+      await setDoc(projectRef, { ...basePayload, createdAt: serverTimestamp() });
+    }
+
+    const batch = writeBatch(db);
+    const seqs = clean.sequences.slice(0, 20);
+    for (const seq of seqs) {
+      const seqId = safeId(seq.id, 'seq');
+      const seqRef = doc(db, 'users', uid, 'projects', projectId, 'sequences', seqId);
+      const existingSeq = await getDoc(seqRef);
+      const seqPayload = {
+        ownerId: uid,
+        projectId,
+        name: clampString(seq.name, 120, 'Sekwencja'),
+        aspectRatio: seq.aspectRatio,
+        targetResolution: seq.targetResolution,
+        targetFps: seq.targetFps,
+        timelineItems: seq.timelineItems.slice(0, 250).map(stripItemForCloud),
+        audioTracks: seq.audioTracks.slice(0, 50).map(stripAudioForCloud),
+        textLayers: seq.textLayers.slice(0, 400).map(stripTextForCloud),
+        createdAt: existingSeq.exists() ? existingSeq.data().createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+      batch.set(seqRef, seqPayload);
+    }
+
+    const mediaSlice = clean.mediaLibrary.slice(0, 120);
+    for (const clip of mediaSlice) {
+      const clipId = safeId(clip.id, 'clip');
+      const clipRef = doc(db, 'users', uid, 'projects', projectId, 'mediaMeta', clipId);
+      const metaPayload: Record<string, unknown> = {
+        ownerId: uid,
+        projectId,
+        name: clampString(clip.name, 200, 'Plik'),
+        type: clip.type,
+        duration: Math.max(0, Math.min(86400, Number(clip.duration) || 0)),
+        width: Math.max(0, Math.min(16384, Math.round(Number(clip.width) || 0))),
+        height: Math.max(0, Math.min(16384, Math.round(Number(clip.height) || 0))),
+        aspectRatio: clip.aspectRatio || '16:9',
+        size: Math.max(0, Math.round(Number(clip.size) || 0)),
+        isFavorite: Boolean(clip.isFavorite),
+        tags: (clip.tags || []).filter((t): t is string => typeof t === 'string').slice(0, 20),
+        updatedAt: serverTimestamp()
+      };
+      if (clip.driveFileId) {
+        metaPayload.driveFileId = clampString(clip.driveFileId, 200);
+      }
+      batch.set(clipRef, metaPayload);
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, projectPath);
+  }
+}
+
+export async function listCloudProjects(): Promise<CloudProjectSummary[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+  const path = `users/${user.uid}/projects`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'projects'),
+      where('ownerId', '==', user.uid),
+      orderBy('updatedAt', 'desc'),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId || user.uid),
+        name: String(data.name || 'Projekt'),
+        activeSequenceId: String(data.activeSequenceId || ''),
+        clipCount: Number(data.clipCount || 0),
+        totalDurationSec: Number(data.totalDurationSec || 0),
+        aspectRatio: data.aspectRatio || '16:9',
+        updatedAt: toIsoString(data.updatedAt)
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function loadCloudProject(projectId: string): Promise<ProjectState | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  const uid = user.uid;
+  const safeProjId = safeId(projectId, 'proj');
+  const projectPath = `users/${uid}/projects/${safeProjId}`;
+
+  try {
+    const projectSnap = await getDoc(doc(db, 'users', uid, 'projects', safeProjId));
+    if (!projectSnap.exists()) return null;
+    const pData = projectSnap.data();
+
+    const [seqSnap, mediaSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'users', uid, 'projects', safeProjId, 'sequences'),
+          where('ownerId', '==', uid),
+          limit(20)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'users', uid, 'projects', safeProjId, 'mediaMeta'),
+          where('ownerId', '==', uid),
+          limit(200)
+        )
+      )
+    ]);
+
+    const sequences: ProjectSequence[] = seqSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || 'Sekwencja'),
+        aspectRatio: data.aspectRatio || '16:9',
+        targetResolution: data.targetResolution || '1080p',
+        targetFps: data.targetFps || 30,
+        timelineItems: Array.isArray(data.timelineItems) ? (data.timelineItems as TimelineItem[]) : [],
+        audioTracks: Array.isArray(data.audioTracks)
+          ? (data.audioTracks as Array<Omit<AudioTrackItem, 'objectUrl'>>).map((a) => ({
+              ...a,
+              objectUrl: ''
+            }))
+          : [],
+        textLayers: Array.isArray(data.textLayers) ? (data.textLayers as TextLayer[]) : [],
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt)
+      };
+    });
+
+    const mediaLibrary: MediaClip[] = mediaSnap.docs.map((d) => {
+      const data = d.data();
+      const width = Number(data.width || 0);
+      const height = Number(data.height || 0);
+      const orientation =
+        width === height ? 'square' : width > height ? 'landscape' : 'portrait';
+      const bundledSampleUrl = resolveBundledSampleMediaUrl(d.id);
+      const bundledThumbUrl = resolveBundledSampleThumbnailUrl(d.id);
+      return {
+        id: d.id,
+        name: String(data.name || 'Plik'),
+        type: data.type || 'video',
+        duration: Number(data.duration || 0),
+        width,
+        height,
+        aspectRatio: data.aspectRatio || '16:9',
+        orientation,
+        fps: 30,
+        size: Number(data.size || 0),
+        category: 'unassigned',
+        status: 'unused',
+        usageCount: 0,
+        isFavorite: Boolean(data.isFavorite),
+        tags: Array.isArray(data.tags) ? data.tags : [],
+        thumbnailUrl: bundledThumbUrl || bundledSampleUrl || '',
+        objectUrl: bundledSampleUrl || '',
+        hasAudio: data.type !== 'image',
+        createdAt: toIsoString(data.updatedAt),
+        ...(bundledSampleUrl ? { isSample: true } : {}),
+        ...(data.driveFileId ? { driveFileId: String(data.driveFileId) } : {})
+      };
+    });
+
+    const activeSeq =
+      sequences.find((s) => s.id === pData.activeSequenceId) || sequences[0];
+
+    return migrateProjectToLatest({
+      id: safeProjId,
+      name: String(pData.name || 'Projekt z chmury'),
+      createdAt: toIsoString(pData.createdAt),
+      updatedAt: toIsoString(pData.updatedAt),
+      settings: pData.settings,
+      mediaLibrary,
+      timelineItems: activeSeq?.timelineItems || [],
+      audioTracks: activeSeq?.audioTracks || [],
+      textLayers: activeSeq?.textLayers || [],
+      sequences,
+      activeSequenceId: activeSeq?.id || String(pData.activeSequenceId || ''),
+      ...(pData.driveFolderId ? { driveFolderId: String(pData.driveFolderId) } : {})
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, projectPath);
+  }
+}
+
+export async function deleteCloudProject(projectId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const uid = user.uid;
+  const safeProjId = safeId(projectId, 'proj');
+  const projectPath = `users/${uid}/projects/${safeProjId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'projects', safeProjId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, projectPath);
+  }
+}
+
+export async function saveCloudExportRecord(
+  projectId: string,
+  record: Omit<CloudExportRecord, 'ownerId' | 'projectId' | 'createdAt'>
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const uid = user.uid;
+  const safeProjId = safeId(projectId, 'proj');
+  const safeExpId = safeId(record.id, 'exp');
+  const path = `users/${uid}/projects/${safeProjId}/exports/${safeExpId}`;
+  try {
+    const projectRef = doc(db, 'users', uid, 'projects', safeProjId);
+    const projectSnap = await getDoc(projectRef);
+    if (!projectSnap.exists()) return;
+
+    const payload: Record<string, unknown> = {
+      ownerId: uid,
+      projectId: safeProjId,
+      fileName: clampString(record.fileName, 200, 'eksport.mp4'),
+      resolutionLabel: clampString(record.resolutionLabel, 80, '1080p'),
+      aspectRatio: record.aspectRatio,
+      fps: record.fps,
+      durationSec: Math.max(0, Math.min(86400, Number(record.durationSec) || 0)),
+      sizeBytes: Math.max(0, Math.round(Number(record.sizeBytes) || 0)),
+      mimeType: clampString(record.mimeType, 100, 'video/mp4'),
+      createdAt: serverTimestamp()
+    };
+    if (record.driveWebViewLink) {
+      payload.driveWebViewLink = clampString(record.driveWebViewLink, 500);
+    }
+    await setDoc(doc(db, 'users', uid, 'projects', safeProjId, 'exports', safeExpId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listCloudExports(projectId: string): Promise<CloudExportRecord[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+  const uid = user.uid;
+  const safeProjId = safeId(projectId, 'proj');
+  const path = `users/${uid}/projects/${safeProjId}/exports`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'projects', safeProjId, 'exports'),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId || uid),
+        projectId: safeProjId,
+        fileName: String(data.fileName || 'eksport.mp4'),
+        resolutionLabel: String(data.resolutionLabel || ''),
+        aspectRatio: data.aspectRatio || '16:9',
+        fps: Number(data.fps || 30),
+        durationSec: Number(data.durationSec || 0),
+        sizeBytes: Number(data.sizeBytes || 0),
+        mimeType: String(data.mimeType || 'video/mp4'),
+        ...(data.driveWebViewLink ? { driveWebViewLink: String(data.driveWebViewLink) } : {}),
+        createdAt: toIsoString(data.createdAt)
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}

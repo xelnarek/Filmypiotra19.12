@@ -1,0 +1,391 @@
+import type { ProjectState } from '../types/project';
+
+const DB_NAME = 'kapi_studio_db_v2';
+const DB_VERSION = 1;
+const STORE_DRAFTS = 'project_drafts';
+const STORE_BLOBS = 'media_blobs';
+const LS_FALLBACK_KEY = 'kapi_studio_draft_fallback_v2';
+
+export interface BrowserStorageInfo {
+  supported: boolean;
+  persistent: boolean;
+  usageBytes: number | null;
+  quotaBytes: number | null;
+}
+
+let persistentStorageRequest: Promise<boolean> | null = null;
+
+/** Best-effort request to keep the app's local source files from automatic browser eviction. */
+export async function requestPersistentStorage(retry = false): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return false;
+  if (retry || !persistentStorageRequest) {
+    persistentStorageRequest = navigator.storage.persist().catch(() => false);
+  }
+  return persistentStorageRequest;
+}
+
+export async function getBrowserStorageInfo(): Promise<BrowserStorageInfo> {
+  if (typeof navigator === 'undefined' || !navigator.storage) {
+    return { supported: false, persistent: false, usageBytes: null, quotaBytes: null };
+  }
+
+  const storage = navigator.storage;
+  const supported = typeof storage.persist === 'function';
+  const [estimate, persistent] = await Promise.all([
+    typeof storage.estimate === 'function' ? storage.estimate().catch(() => null) : Promise.resolve(null),
+    typeof storage.persisted === 'function'
+      ? storage.persisted().catch(() => false)
+      : Promise.resolve(false)
+  ]);
+
+  return {
+    supported,
+    persistent,
+    usageBytes: typeof estimate?.usage === 'number' ? estimate.usage : null,
+    quotaBytes: typeof estimate?.quota === 'number' ? estimate.quota : null
+  };
+}
+
+class UrlRegistry {
+  private activeUrls = new Set<string>();
+
+  create(blob: Blob | File): string {
+    const url = URL.createObjectURL(blob);
+    this.activeUrls.add(url);
+    return url;
+  }
+
+  isAlive(url?: string): boolean {
+    if (!url) return false;
+    if (!url.startsWith('blob:')) return true;
+    return this.activeUrls.has(url);
+  }
+
+  release(url?: string): void {
+    if (!url || !url.startsWith('blob:')) return;
+    if (this.activeUrls.has(url)) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+      this.activeUrls.delete(url);
+    }
+  }
+
+  releaseAll(): void {
+    this.activeUrls.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    });
+    this.activeUrls.clear();
+  }
+
+  getActiveCount(): number {
+    return this.activeUrls.size;
+  }
+}
+
+export const urlRegistry = new UrlRegistry();
+
+function openDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(STORE_DRAFTS)) {
+          db.createObjectStore(STORE_DRAFTS);
+        }
+        if (!db.objectStoreNames.contains(STORE_BLOBS)) {
+          db.createObjectStore(STORE_BLOBS);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function writeTransaction(
+  db: IDBDatabase,
+  storeName: string,
+  action: (store: IDBObjectStore) => void,
+  failureMessage: string
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      action(tx.objectStore(storeName));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => {
+        const detail = tx.error?.message;
+        reject(new Error(detail ? `${failureMessage} ${detail}` : failureMessage));
+      };
+      tx.onabort = () => reject(new Error(failureMessage));
+    } catch (error) {
+      reject(
+        error instanceof Error
+          ? new Error(`${failureMessage} ${error.message}`)
+          : new Error(failureMessage)
+      );
+    }
+  });
+}
+
+function hasExternalMediaAssets(project: ProjectState): boolean {
+  const hasLibraryAssets = project.mediaLibrary.some((clip) => !clip.isSample);
+  const hasTimelineAudio = project.audioTracks.length > 0 ||
+    project.sequences.some((sequence) => sequence.audioTracks.length > 0);
+  return hasLibraryAssets || hasTimelineAudio;
+}
+
+function saveLocalDraftFallback(project: ProjectState): void {
+  if (hasExternalMediaAssets(project)) {
+    try {
+      localStorage.removeItem(LS_FALLBACK_KEY);
+    } catch {
+      // Ignore an unavailable legacy fallback.
+    }
+    throw new Error(
+      'Nie można trwale zapisać materiałów źródłowych, ponieważ IndexedDB jest niedostępne. Nie odświeżaj strony — pobierz kopię struktury projektu i przywróć pamięć przeglądarki.'
+    );
+  }
+
+  try {
+    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(project));
+  } catch {
+    throw new Error(
+      'Nie udało się zapisać projektu. Przeglądarka odrzuciła zapis pamięci lokalnej (brak miejsca lub blokada danych).'
+    );
+  }
+}
+
+export const studioStorage = {
+  async saveProjectDraft(project: ProjectState): Promise<void> {
+    if (hasExternalMediaAssets(project)) await requestPersistentStorage();
+    const db = await openDb();
+    if (!db) {
+      saveLocalDraftFallback(project);
+      return;
+    }
+
+    try {
+      await writeTransaction(
+        db,
+        STORE_DRAFTS,
+        (store) => store.put(project, 'main-project'),
+        'Nie udało się zapisać projektu w IndexedDB.'
+      );
+      // Never mirror a media project to localStorage: the JSON does not contain its binary files.
+      if (hasExternalMediaAssets(project)) {
+        try {
+          localStorage.removeItem(LS_FALLBACK_KEY);
+        } catch {
+          // IndexedDB remains the authoritative copy.
+        }
+      } else {
+        try {
+          localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(project));
+        } catch {
+          // IndexedDB is the primary store; localStorage is only a fallback mirror.
+        }
+      }
+    } finally {
+      db.close();
+    }
+  },
+
+  /**
+   * Atomically replaces the local project manifest and every source-media blob.
+   * If any quota/write error occurs, IndexedDB aborts the whole transaction.
+   */
+  async saveProjectWithMedia(
+    project: ProjectState,
+    mediaEntries: Array<{ id: string; blob: Blob }>
+  ): Promise<void> {
+    if (hasExternalMediaAssets(project)) await requestPersistentStorage();
+    const uniqueEntries = Array.from(
+      new Map(mediaEntries.map((entry) => [entry.id, entry])).values()
+    );
+    const db = await openDb();
+    if (!db) {
+      saveLocalDraftFallback(project);
+      return;
+    }
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let tx: IDBTransaction | undefined;
+        try {
+          tx = db.transaction([STORE_DRAFTS, STORE_BLOBS], 'readwrite');
+          tx.objectStore(STORE_DRAFTS).put(project, 'main-project');
+          const blobStore = tx.objectStore(STORE_BLOBS);
+          uniqueEntries.forEach(({ id, blob }) => blobStore.put(blob, id));
+        } catch (error) {
+          try {
+            tx?.abort();
+          } catch {
+            // The transaction may already have aborted.
+          }
+          reject(
+            error instanceof Error
+              ? new Error(`Nie udało się atomowo zapisać projektu i materiałów. ${error.message}`)
+              : new Error('Nie udało się atomowo zapisać projektu i materiałów.')
+          );
+          return;
+        }
+
+        if (!tx) {
+          reject(new Error('Nie udało się uruchomić transakcji zapisu projektu.'));
+          return;
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => {
+          const detail = tx.error?.message;
+          reject(
+            new Error(
+              detail
+                ? `Nie udało się atomowo zapisać projektu i materiałów. ${detail}`
+                : 'Nie udało się atomowo zapisać projektu i materiałów.'
+            )
+          );
+        };
+        tx.onabort = () => reject(
+          new Error('Zapis projektu i materiałów został przerwany. Sprawdź wolne miejsce w pamięci przeglądarki.')
+        );
+      });
+
+      try {
+        localStorage.removeItem(LS_FALLBACK_KEY);
+      } catch {
+        // IndexedDB is authoritative for projects with source media.
+      }
+    } finally {
+      db.close();
+    }
+  },
+
+  async loadProjectDraft(): Promise<ProjectState | null> {
+    const db = await openDb();
+    if (db) {
+      try {
+        const fromDb = await new Promise<ProjectState | null>((resolve) => {
+          try {
+            const tx = db.transaction(STORE_DRAFTS, 'readonly');
+            const req = tx.objectStore(STORE_DRAFTS).get('main-project');
+            req.onsuccess = () => resolve((req.result as ProjectState) || null);
+            req.onerror = () => resolve(null);
+            tx.onabort = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (fromDb) return fromDb;
+      } finally {
+        db.close();
+      }
+    }
+
+    try {
+      const raw = localStorage.getItem(LS_FALLBACK_KEY);
+      if (raw) return JSON.parse(raw) as ProjectState;
+    } catch {
+      return null;
+    }
+
+    return null;
+  },
+
+  async deleteProjectDraft(): Promise<void> {
+    try {
+      localStorage.removeItem(LS_FALLBACK_KEY);
+    } catch {
+      // Ignore a missing fallback store when the primary IndexedDB store is available.
+    }
+    const db = await openDb();
+    if (!db) return;
+    try {
+      await writeTransaction(
+        db,
+        STORE_DRAFTS,
+        (store) => store.delete('main-project'),
+        'Nie udało się usunąć lokalnego szkicu projektu.'
+      );
+    } finally {
+      db.close();
+    }
+  },
+
+  async saveMediaBlob(id: string, blob: Blob): Promise<void> {
+    await requestPersistentStorage();
+    const db = await openDb();
+    if (!db) {
+      throw new Error(
+        'Przeglądarka nie udostępnia IndexedDB. Plik źródłowy nie został zapisany i nie może zostać bezpiecznie dodany do projektu.'
+      );
+    }
+    try {
+      await writeTransaction(
+        db,
+        STORE_BLOBS,
+        (store) => store.put(blob, id),
+        `Nie udało się zapisać pliku „${id}” w pamięci przeglądarki.`
+      );
+    } finally {
+      db.close();
+    }
+  },
+
+  async getMediaBlob(id: string): Promise<Blob | null> {
+    const db = await openDb();
+    if (!db) return null;
+    try {
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE_BLOBS, 'readonly');
+          const req = tx.objectStore(STORE_BLOBS).get(id);
+          req.onsuccess = () => resolve((req.result as Blob) || null);
+          req.onerror = () => resolve(null);
+          tx.onabort = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    } finally {
+      db.close();
+    }
+  },
+
+  async deleteMediaBlob(id: string): Promise<void> {
+    const db = await openDb();
+    if (!db) return;
+    try {
+      await writeTransaction(
+        db,
+        STORE_BLOBS,
+        (store) => store.delete(id),
+        `Nie udało się usunąć pliku „${id}” z pamięci przeglądarki.`
+      );
+    } finally {
+      db.close();
+    }
+  },
+
+  async clearAllBlobs(): Promise<void> {
+    const db = await openDb();
+    if (!db) return;
+    try {
+      await writeTransaction(
+        db,
+        STORE_BLOBS,
+        (store) => store.clear(),
+        'Nie udało się wyczyścić lokalnych plików projektu.'
+      );
+    } finally {
+      db.close();
+    }
+  }
+};
