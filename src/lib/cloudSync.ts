@@ -20,6 +20,7 @@ import type {
   CloudExportRecord,
   CloudProjectSummary,
   MediaClip,
+  OverlayItem,
   ProjectSequence,
   ProjectState,
   TextLayer,
@@ -34,6 +35,7 @@ import {
   resolveBundledSampleMediaUrl,
   resolveBundledSampleThumbnailUrl
 } from '../core/demoProject';
+import { getOrCreateSfxWavUrl } from '../core/sfxLibrary';
 
 function safeId(raw: string, fallbackPrefix: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
@@ -91,14 +93,51 @@ function stripItemForCloud(item: TimelineItem) {
   };
 }
 
+function stripOverlayForCloud(ov: OverlayItem) {
+  return {
+    id: safeId(ov.id, 'ov'),
+    kind: ov.kind || 'pip',
+    name: clampString(ov.name, 140, 'Nakładka'),
+    ...(ov.clipId ? { clipId: safeId(ov.clipId, 'clip') } : {}),
+    timelineStart: Math.max(0, Number(ov.timelineStart) || 0),
+    duration: Math.max(0.2, Number(ov.duration) || 3),
+    ...(typeof ov.sourceStart === 'number' && Number.isFinite(ov.sourceStart)
+      ? { sourceStart: Math.max(0, Number(ov.sourceStart)) }
+      : {}),
+    x: Math.max(0.05, Math.min(0.95, Number(ov.x) || 0.5)),
+    y: Math.max(0.05, Math.min(0.95, Number(ov.y) || 0.5)),
+    widthPct: Math.max(0.1, Math.min(1, Number(ov.widthPct) || 0.32)),
+    opacity: Math.max(0.1, Math.min(1, Number(ov.opacity) ?? 1)),
+    borderRadius: Math.max(0, Math.min(32, Math.round(Number(ov.borderRadius) || 0))),
+    ...(ov.borderColor ? { borderColor: clampString(ov.borderColor, 32) } : {}),
+    ...(typeof ov.muted === 'boolean' ? { muted: ov.muted } : {}),
+    ...(typeof ov.volume === 'number' && Number.isFinite(ov.volume)
+      ? { volume: Math.max(0, Math.min(1.5, Number(ov.volume))) }
+      : {}),
+    animation: ov.animation || 'fade',
+    ...(ov.titleText !== undefined ? { titleText: clampString(ov.titleText, 120) } : {}),
+    ...(ov.subtitleText !== undefined ? { subtitleText: clampString(ov.subtitleText, 160) } : {}),
+    ...(ov.accentColor ? { accentColor: clampString(ov.accentColor, 32) } : {}),
+    ...(ov.lowerThirdVariant ? { lowerThirdVariant: ov.lowerThirdVariant } : {}),
+    ...(ov.stickerId ? { stickerId: clampString(ov.stickerId, 60) } : {}),
+    ...(ov.stickerLabel ? { stickerLabel: clampString(ov.stickerLabel, 60) } : {})
+  };
+}
+
 function stripAudioForCloud(track: AudioTrackItem) {
   return {
     id: safeId(track.id, 'au'),
     name: clampString(track.name, 160, 'Audio'),
-    trackType: track.trackType === 'voiceover' ? 'voiceover' : 'music',
+    trackType:
+      track.trackType === 'voiceover'
+        ? 'voiceover'
+        : track.trackType === 'sfx'
+          ? 'sfx'
+          : 'music',
     duration: Math.max(0, Number(track.duration) || 0),
     ...(track.sourceDuration ? { sourceDuration: Number(track.sourceDuration) } : {}),
     ...(track.mediaClipId ? { mediaClipId: safeId(track.mediaClipId, 'clip') } : {}),
+    ...(track.sfxId ? { sfxId: clampString(track.sfxId, 80) } : {}),
     timelineStart: Math.max(0, Number(track.timelineStart) || 0),
     volume: Math.max(0, Math.min(2, Number(track.volume ?? 0.8))),
     fadeIn: Math.max(0, Number(track.fadeIn) || 0),
@@ -168,6 +207,7 @@ export async function syncProjectToCloud(project: ProjectState): Promise<void> {
         targetResolution: seq.targetResolution,
         targetFps: seq.targetFps,
         timelineItems: seq.timelineItems.slice(0, 250).map(stripItemForCloud),
+        overlayItems: (seq.overlayItems || []).slice(0, 200).map(stripOverlayForCloud),
         audioTracks: seq.audioTracks.slice(0, 50).map(stripAudioForCloud),
         textLayers: seq.textLayers.slice(0, 400).map(stripTextForCloud),
         createdAt: existingSeq.exists() ? existingSeq.data().createdAt : serverTimestamp(),
@@ -274,10 +314,11 @@ export async function loadCloudProject(projectId: string): Promise<ProjectState 
         targetResolution: data.targetResolution || '1080p',
         targetFps: data.targetFps || 30,
         timelineItems: Array.isArray(data.timelineItems) ? (data.timelineItems as TimelineItem[]) : [],
+        overlayItems: Array.isArray(data.overlayItems) ? (data.overlayItems as OverlayItem[]) : [],
         audioTracks: Array.isArray(data.audioTracks)
           ? (data.audioTracks as Array<Omit<AudioTrackItem, 'objectUrl'>>).map((a) => ({
               ...a,
-              objectUrl: ''
+              objectUrl: a.sfxId ? getOrCreateSfxWavUrl(a.sfxId) : ''
             }))
           : [],
         textLayers: Array.isArray(data.textLayers) ? (data.textLayers as TextLayer[]) : [],
@@ -330,6 +371,7 @@ export async function loadCloudProject(projectId: string): Promise<ProjectState 
       settings: pData.settings,
       mediaLibrary,
       timelineItems: activeSeq?.timelineItems || [],
+      overlayItems: activeSeq?.overlayItems || [],
       audioTracks: activeSeq?.audioTracks || [],
       textLayers: activeSeq?.textLayers || [],
       sequences,

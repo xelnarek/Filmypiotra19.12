@@ -1,21 +1,24 @@
 import React from 'react';
-import { Film, Palette, Plus, Music, Type, Mic } from 'lucide-react';
+import { Film, Layers, Palette, Plus, Music, Type, Mic } from 'lucide-react';
 import type {
   AudioTrackItem,
   ColorAdjustments,
   ColorGradePreset,
   MediaClip,
+  OverlayItem,
   ProjectSettings,
   ProjectState,
   TextLayer,
   TimelineItem
 } from '../../types/project';
+import type { TitleCardTemplatePreset } from '../../core/overlayTemplates';
 import { formatTimeSimple } from '../../core/timelineEngine';
 import { ColorPanel } from './ColorPanel';
 import { SubtitlesPanel } from './SubtitlesPanel';
 import { AudioPanel } from './AudioPanel';
+import { OverlaysPanel } from './OverlaysPanel';
 
-export type ResourcePanelTab = 'media' | 'subtitles' | 'audio' | 'color';
+export type ResourcePanelTab = 'media' | 'overlays' | 'subtitles' | 'audio' | 'color';
 
 interface ResourceBrowserProps {
   project: ProjectState;
@@ -27,6 +30,10 @@ interface ResourceBrowserProps {
   onSeek: (timeSec: number) => void;
   onAddClipToTimeline: (clip: MediaClip) => void;
   onImportClick: () => void;
+  onAddOverlayItem: (item: OverlayItem) => void;
+  onImportOverlayFiles: (files: FileList | File[], mode: 'pip' | 'broll') => Promise<void>;
+  onApplyCardTemplate: (preset: TitleCardTemplatePreset, mode: 'intro' | 'outro') => void;
+  onSelectOverlay?: (id: string) => void;
   onSelectColorPreset: (preset: ColorGradePreset) => void;
   onUpdateColorGrade: (updates: Partial<ColorAdjustments>) => void;
   onSaveTextLayers: (layers: TextLayer[]) => void;
@@ -43,6 +50,7 @@ const TABS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'media', label: 'Media', icon: Film },
+  { id: 'overlays', label: 'Nakładki', icon: Layers },
   { id: 'subtitles', label: 'Napisy', icon: Type },
   { id: 'audio', label: 'Audio', icon: Mic },
   { id: 'color', label: 'Kolor', icon: Palette }
@@ -58,6 +66,10 @@ export function ResourceBrowser({
   onSeek,
   onAddClipToTimeline,
   onImportClick,
+  onAddOverlayItem,
+  onImportOverlayFiles,
+  onApplyCardTemplate,
+  onSelectOverlay,
   onSelectColorPreset,
   onUpdateColorGrade,
   onSaveTextLayers,
@@ -69,7 +81,7 @@ export function ResourceBrowser({
 }: ResourceBrowserProps) {
   return (
     <div className="h-full bg-[#14161A] border border-white/[0.08] rounded-xl flex flex-col overflow-hidden">
-      <div className="hidden lg:grid h-11 px-1.5 border-b border-white/[0.08] grid-cols-4 gap-1 items-center shrink-0">
+      <div className="hidden lg:flex h-11 px-1.5 border-b border-white/[0.08] items-center justify-between gap-0.5 shrink-0">
         {TABS.map((t) => {
           const Icon = t.icon;
           const isActive = activeTab === t.id;
@@ -78,14 +90,15 @@ export function ResourceBrowser({
               key={t.id}
               type="button"
               onClick={() => onTabChange(t.id)}
-              className={`h-8 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              title={t.label}
+              className={`h-8 px-2 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'bg-[#00C2CB]/[0.12] text-[#00C2CB] font-semibold'
                   : 'text-[#A9B3C1] hover:text-white hover:bg-white/[0.04]'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.label}</span>
+              <span>{t.label}</span>
             </button>
           );
         })}
@@ -146,6 +159,17 @@ export function ResourceBrowser({
               </div>
             )}
           </>
+        )}
+
+        {activeTab === 'overlays' && (
+          <OverlaysPanel
+            project={project}
+            currentTime={currentTime}
+            onAddOverlayItem={onAddOverlayItem}
+            onImportOverlayFiles={onImportOverlayFiles}
+            onApplyCardTemplate={onApplyCardTemplate}
+            onSelectOverlay={onSelectOverlay}
+          />
         )}
 
         {activeTab === 'subtitles' && (

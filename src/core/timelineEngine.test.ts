@@ -1408,6 +1408,135 @@ test('computeNextRenderTime synchronizes export clock to WebAudio when audio exi
   assert.ok(silent > 1.0 && silent <= 1.25);
 });
 
+import { editOverlayInTimeline } from './timelineEngine';
+import type { OverlayItem } from '../types/project';
+
+test('editOverlayInTimeline clamps move, trim-start, and trim-end within bounds', () => {
+  const overlay: OverlayItem = {
+    id: 'ov_1',
+    kind: 'lower_third',
+    name: 'Belka',
+    timelineStart: 2,
+    duration: 3,
+    x: 0.25,
+    y: 0.84,
+    widthPct: 0.36,
+    opacity: 1,
+    borderRadius: 10,
+    animation: 'slide_left',
+    titleText: 'Jan Kowalski',
+    subtitleText: 'Montaż'
+  };
+
+  assert.deepEqual(editOverlayInTimeline(overlay, 'move', -5, 10), {
+    timelineStart: 0,
+    duration: 3
+  });
+  assert.deepEqual(editOverlayInTimeline(overlay, 'move', 20, 10), {
+    timelineStart: 7,
+    duration: 3
+  });
+  assert.deepEqual(editOverlayInTimeline(overlay, 'trim-start', 1.2, 10), {
+    timelineStart: 3.2,
+    duration: 1.8
+  });
+  assert.deepEqual(editOverlayInTimeline(overlay, 'trim-end', 20, 10), {
+    timelineStart: 2,
+    duration: 8
+  });
+});
+
+test('V2 overlayItems participate in media usage sync, removal pruning, sequence cloning, sanitization, and SFX recovery exemption', () => {
+  const pipClip = makeClip('pip_clip', 6, 'video');
+  const v1Clip = makeClip('v1_clip', 8, 'video');
+  const v2Overlay: OverlayItem = {
+    id: 'ov_pip_1',
+    kind: 'pip',
+    name: 'Komentarz',
+    clipId: pipClip.id,
+    timelineStart: 1,
+    duration: 4,
+    x: 0.78,
+    y: 0.24,
+    widthPct: 0.3,
+    opacity: 1,
+    borderRadius: 14,
+    animation: 'fade',
+    volume: 0.8,
+    muted: false
+  };
+  const sfxTrack: AudioTrackItem = {
+    id: 'sfx_track_1',
+    name: 'Miękki Whoosh',
+    trackType: 'sfx',
+    sfxId: 'sfx_whoosh_soft',
+    objectUrl: '',
+    duration: 0.65,
+    timelineStart: 1,
+    volume: 0.9,
+    fadeIn: 0,
+    fadeOut: 0.05,
+    muted: false,
+    duckingDisabled: true
+  };
+
+  const synced = syncMediaUsage([v1Clip, pipClip], [makeItem('ti_1', v1Clip.id, 0, 8)], [v2Overlay]);
+  assert.equal(synced.find((c) => c.id === pipClip.id)?.usageCount, 1);
+  assert.equal(synced.find((c) => c.id === pipClip.id)?.status, 'used');
+
+  const project: ProjectState = {
+    projectSchemaVersion: 4,
+    id: 'v2-full-test',
+    name: 'V2 & SFX',
+    createdAt: '2026-12-18T00:00:00.000Z',
+    updatedAt: '2026-12-18T00:00:00.000Z',
+    settings: { ...DEFAULT_PROJECT_SETTINGS },
+    mediaLibrary: [v1Clip, pipClip],
+    timelineItems: [makeItem('ti_1', v1Clip.id, 0, 8)],
+    overlayItems: [v2Overlay],
+    audioTracks: [sfxTrack],
+    textLayers: [],
+    activeSequenceId: 'seq_master',
+    sequences: [
+      {
+        id: 'seq_master',
+        name: 'Master',
+        aspectRatio: '16:9',
+        targetResolution: '1080p',
+        targetFps: 30,
+        timelineItems: [makeItem('ti_1', v1Clip.id, 0, 8)],
+        overlayItems: [v2Overlay],
+        audioTracks: [sfxTrack],
+        textLayers: [],
+        createdAt: '2026-12-18T00:00:00.000Z',
+        updatedAt: '2026-12-18T00:00:00.000Z'
+      }
+    ]
+  };
+
+  // Built-in SFX with empty objectUrl is never flagged as missing user media
+  const missing = findMissingProjectAssets(project);
+  assert.equal(missing.totalMissingCount, 0);
+
+  // Sanitize + migrate preserves overlayItems
+  const sanitized = sanitizeProjectForStorage(project);
+  assert.equal(sanitized.overlayItems?.length, 1);
+  const migrated = migrateProjectToLatest(sanitized);
+  assert.equal(migrated?.overlayItems?.length, 1);
+  assert.equal(migrated?.sequences[0].overlayItems?.length, 1);
+
+  // Sequence clone creates independent overlay IDs
+  const cloned = cloneSequenceForFormat(project.sequences[0], 'Reels 9:16', '9:16', 'seq_reels');
+  assert.equal(cloned.overlayItems?.length, 1);
+  assert.notEqual(cloned.overlayItems?.[0].id, v2Overlay.id);
+
+  // Deleting pip_clip from mediaLibrary prunes V2 overlay referencing it
+  const pruned = removeMediaClipsFromProject(project, [pipClip.id]);
+  assert.equal(pruned.overlayItems?.length, 0);
+  assert.equal(pruned.sequences[0].overlayItems?.length, 0);
+});
+
+
 
 
 

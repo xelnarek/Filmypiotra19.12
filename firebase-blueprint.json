@@ -94,6 +94,10 @@
           "type": "array",
           "description": "Bounded list of timeline segment entries."
         },
+        "overlayItems": {
+          "type": "array",
+          "description": "Bounded list of V2 overlay layer entries (PiP, B-roll, lower thirds, stickers)."
+        },
         "audioTracks": {
           "type": "array",
           "description": "Bounded list of audio track metadata entries."

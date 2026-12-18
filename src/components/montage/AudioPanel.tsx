@@ -1,5 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, Music, Scissors, Sparkles, Square, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
+import {
+  Loader2,
+  Mic,
+  Music,
+  Play,
+  Plus,
+  Scissors,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
+  Zap
+} from 'lucide-react';
 import type { AudioTrackItem, MediaClip, ProjectSettings, ProjectState, TimelineItem } from '../../types/project';
 import {
   alignTimelineToBpm,
@@ -10,6 +24,13 @@ import {
   analyzeClipSilencesFromUrl,
   analyzeMusicBpmFromUrl
 } from '../../core/audioAnalyzer';
+import {
+  SFX_LIBRARY,
+  createSfxAudioTrackItem,
+  getOrCreateSfxWavUrl,
+  type SfxCategory,
+  type SfxPreset
+} from '../../core/sfxLibrary';
 import { probeAudioDuration } from '../../core/mediaProber';
 import { studioStorage, urlRegistry } from '../../core/storage';
 import { useStudioToast } from '../common/ToastContext';
@@ -53,6 +74,45 @@ export function AudioPanel({
   const [beatsPerCut, setBeatsPerCut] = useState<number>(4);
   const [isAnalyzingBpm, setIsAnalyzingBpm] = useState(false);
   const [isCuttingSilence, setIsCuttingSilence] = useState(false);
+  const [sfxFilter, setSfxFilter] = useState<'all' | SfxCategory>('all');
+  const [auditioningSfxId, setAuditioningSfxId] = useState<string | null>(null);
+  const sfxPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (sfxPreviewAudioRef.current) {
+        sfxPreviewAudioRef.current.pause();
+        sfxPreviewAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleAuditionSfx = (preset: SfxPreset) => {
+    if (auditioningSfxId === preset.id && sfxPreviewAudioRef.current) {
+      sfxPreviewAudioRef.current.pause();
+      setAuditioningSfxId(null);
+      return;
+    }
+    if (sfxPreviewAudioRef.current) {
+      sfxPreviewAudioRef.current.pause();
+    }
+    const url = getOrCreateSfxWavUrl(preset.id);
+    const audio = new Audio(url);
+    audio.volume = 0.85;
+    audio.onended = () => setAuditioningSfxId(null);
+    sfxPreviewAudioRef.current = audio;
+    setAuditioningSfxId(preset.id);
+    void audio.play().catch(() => setAuditioningSfxId(null));
+  };
+
+  const handleAddSfxToTimeline = (preset: SfxPreset) => {
+    const track = createSfxAudioTrackItem(preset, currentTime);
+    onAddAudioTrack(track);
+    toast.showSuccess(`Dodano efekt SFX „${preset.name}” na osi czasu.`);
+  };
+
+  const filteredSfx =
+    sfxFilter === 'all' ? SFX_LIBRARY : SFX_LIBRARY.filter((item) => item.category === sfxFilter);
 
   const musicTrack = audioTracks.find((t) => t.trackType === 'music' && t.objectUrl) || null;
   const canCutSilence = Boolean(selectedItem && selectedClip?.type === 'video' && selectedClip.objectUrl);
@@ -265,6 +325,91 @@ export function AudioPanel({
         </button>
       </div>
 
+      {/* Built-in Offline SFX Library */}
+      <section className="space-y-2.5 pt-3 border-t border-white/[0.08]">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-[#F5F7FA] flex items-center gap-1.5">
+            <Zap className="w-3.5 h-3.5 text-violet-300" />
+            <span>Biblioteka efektów SFX</span>
+          </h3>
+          <span className="text-[10px] font-mono text-[#7B8696]">{SFX_LIBRARY.length} efektów</span>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1 text-[10.5px]">
+          {(
+            [
+              { id: 'all', label: 'Wszystkie' },
+              { id: 'transitions', label: 'Przejścia' },
+              { id: 'impacts', label: 'Akcenty' },
+              { id: 'ui', label: 'UI' }
+            ] as const
+          ).map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSfxFilter(cat.id)}
+              className={`h-7 rounded-md font-medium cursor-pointer transition-colors ${
+                sfxFilter === cat.id
+                  ? 'bg-violet-500/20 border border-violet-400/50 text-violet-200 font-semibold'
+                  : 'bg-[#0B0C0E] border border-white/[0.08] text-[#A9B3C1] hover:text-white'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="space-y-1.5 max-h-56 overflow-y-auto custom-scrollbar pr-0.5">
+          {filteredSfx.map((preset) => {
+            const isPreviewing = auditioningSfxId === preset.id;
+            return (
+              <div
+                key={preset.id}
+                className="rounded-lg bg-[#0B0C0E] border border-white/[0.08] px-2.5 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-xs font-medium text-white truncate">{preset.name}</p>
+                    <span className="text-[10px] font-mono tabular-nums text-[#7B8696] shrink-0">
+                      {preset.durationSec.toFixed(2)}s
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-[#A9B3C1] truncate">{preset.description}</p>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleAuditionSfx(preset)}
+                    aria-label={isPreviewing ? `Zatrzymaj ${preset.name}` : `Odsłuchaj ${preset.name}`}
+                    title="Odsłuchaj efekt"
+                    className={`w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+                      isPreviewing
+                        ? 'bg-violet-500 text-white'
+                        : 'bg-[#1D2026] hover:bg-[#262A32] text-[#A9B3C1] hover:text-white'
+                    }`}
+                  >
+                    {isPreviewing ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Play className="w-3 h-3 fill-current ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddSfxToTimeline(preset)}
+                    className="h-8 px-2 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-violet-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Na oś</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Controlled Audio Ducking Mixer synced with Project Settings */}
       <section className="space-y-2.5 pt-3 border-t border-white/[0.08]">
         <h3 className="text-xs font-semibold text-[#F5F7FA]">
@@ -441,26 +586,31 @@ export function AudioPanel({
           <div className="space-y-2">
             {audioTracks.map((track) => {
               const isVoice = track.trackType === 'voiceover';
+              const isSfx = track.trackType === 'sfx';
               return (
                 <div
                   key={track.id}
                   className={`rounded-lg p-2.5 space-y-2 border ${
                     isVoice
                       ? 'bg-[#163644]/40 border-[#00C2CB]/30'
-                      : 'bg-[#1B4332]/40 border-emerald-500/25'
+                      : isSfx
+                        ? 'bg-violet-950/35 border-violet-400/30'
+                        : 'bg-[#1B4332]/40 border-emerald-500/25'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {isVoice ? (
                         <Mic className="w-3.5 h-3.5 text-[#00C2CB] shrink-0" />
+                      ) : isSfx ? (
+                        <Zap className="w-3.5 h-3.5 text-violet-300 shrink-0" />
                       ) : (
                         <Music className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
                       )}
                       <span className="text-xs font-medium text-white truncate">{track.name}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {!isVoice && (
+                      {!isVoice && !isSfx && (
                         <button
                           type="button"
                           onClick={() =>

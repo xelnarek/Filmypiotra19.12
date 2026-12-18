@@ -64,13 +64,46 @@ export type TitleEntranceStyle =
   | 'pop_scale'
   | 'zoom_fade';
 
+export type CardTemplateStyle = 'minimal' | 'cinema_bar' | 'neon_burst' | 'editorial_card';
+
 export interface CardOverlay {
   enabled: boolean;
   text: string;
   subtitle?: string;
   duration: number;
   backgroundColor?: string;
+  accentColor?: string;
   animation?: TitleEntranceStyle;
+  templateStyle?: CardTemplateStyle;
+}
+
+export type OverlayKind = 'pip' | 'broll' | 'lower_third' | 'sticker';
+export type OverlayAnimation = 'none' | 'fade' | 'slide_up' | 'slide_left' | 'pop';
+export type LowerThirdVariant = 'modern_bar' | 'glass_pill' | 'editorial_tag';
+
+export interface OverlayItem {
+  id: string;
+  kind: OverlayKind;
+  name: string;
+  clipId?: string;
+  timelineStart: number;
+  duration: number;
+  sourceStart?: number;
+  x: number; // 0..1 normalized horizontal center
+  y: number; // 0..1 normalized vertical center
+  widthPct: number; // 0.1..1.0 normalized width relative to canvas
+  opacity: number; // 0.1..1.0
+  borderRadius: number; // 0..32 px
+  borderColor?: string;
+  muted?: boolean;
+  volume?: number;
+  animation: OverlayAnimation;
+  titleText?: string;
+  subtitleText?: string;
+  accentColor?: string;
+  lowerThirdVariant?: LowerThirdVariant;
+  stickerId?: string;
+  stickerLabel?: string;
 }
 
 export type KenBurnsPreset = 'none' | 'zoom_in' | 'zoom_out' | 'pan_left' | 'pan_right';
@@ -103,12 +136,14 @@ export interface TimelineItem {
 export interface AudioTrackItem {
   id: string;
   name: string;
-  trackType: 'music' | 'voiceover';
+  trackType: 'music' | 'voiceover' | 'sfx';
   objectUrl: string;
   duration: number;
   sourceDuration?: number;
   /** Optional link to an audio asset in the media library for reliable restore and cleanup. */
   mediaClipId?: string;
+  /** Built-in SFX preset ID for deterministic offline re-synthesis. */
+  sfxId?: string;
   timelineStart: number;
   volume: number;
   fadeIn: number;
@@ -140,6 +175,7 @@ export interface ProjectSequence {
   targetResolution: ExportResolution;
   targetFps: 24 | 30 | 60;
   timelineItems: TimelineItem[];
+  overlayItems?: OverlayItem[];
   audioTracks: AudioTrackItem[];
   textLayers: TextLayer[];
   createdAt: string;
@@ -172,6 +208,7 @@ export interface ProjectState {
   settings: ProjectSettings;
   mediaLibrary: MediaClip[];
   timelineItems: TimelineItem[];
+  overlayItems?: OverlayItem[];
   audioTracks: AudioTrackItem[];
   textLayers: TextLayer[];
   sequences: ProjectSequence[];

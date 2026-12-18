@@ -72,6 +72,7 @@ export async function collectProjectMediaBlobs(
   }
 
   for (const track of tracks) {
+    if (track.sfxId) continue;
     const sourceClip = findAudioSourceClip(track, project.mediaLibrary);
     if (sourceClip && clipIdsWithBlobs.has(sourceClip.id)) continue;
 

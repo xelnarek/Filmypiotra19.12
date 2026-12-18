@@ -15,6 +15,7 @@ import type {
   AspectRatioMode,
   LetterboxMode,
   MediaClip,
+  OverlayItem,
   TextLayer,
   TimelineItem
 } from '../../types/project';
@@ -22,10 +23,14 @@ import {
   computeItemFrameTransform,
   computeKaraokeWordIndex,
   formatTimePrecise,
-  formatTimeSimple,
   getSubtitleStylePalette,
   wrapSubtitleLines
 } from '../../core/timelineEngine';
+import {
+  STICKER_PRESETS,
+  computeCardAnimationState,
+  computeOverlayVisualState
+} from '../../core/overlayTemplates';
 
 interface MontagePreviewStageProps {
   playerBoxRef: React.RefObject<HTMLDivElement | null>;
@@ -39,6 +44,9 @@ interface MontagePreviewStageProps {
   activeSourceUrl: string;
   combinedFilterCss: string;
   transitionVisual: { opacity: number; overlayColor?: string };
+  activeOverlays?: OverlayItem[];
+  clipMap?: Map<string, MediaClip>;
+  selectedOverlayId?: string | null;
   activeSubs: TextLayer[];
   activeTitleCard: TimelineItem['titleCard'] | null;
   activeOutroCard: TimelineItem['outroCard'] | null;
@@ -58,6 +66,8 @@ interface MontagePreviewStageProps {
   onOpenSmartMontage?: () => void;
   onUpdateItemFraming?: (itemId: string, updates: Partial<Pick<TimelineItem, 'panX' | 'panY'>>) => void;
   onUpdateSubtitlePosition?: (subId: string, positionY: number) => void;
+  onUpdateOverlayPosition?: (overlayId: string, x: number, y: number) => void;
+  onSelectOverlay?: (overlayId: string) => void;
 }
 
 const ASPECT_RATIO_NUMERIC: Record<AspectRatioMode, number> = {
@@ -92,6 +102,9 @@ export function MontagePreviewStage({
   activeSourceUrl,
   combinedFilterCss,
   transitionVisual,
+  activeOverlays = [],
+  clipMap,
+  selectedOverlayId,
   activeSubs,
   activeTitleCard,
   activeOutroCard,
@@ -110,7 +123,9 @@ export function MontagePreviewStage({
   onImportClick,
   onOpenSmartMontage,
   onUpdateItemFraming,
-  onUpdateSubtitlePosition
+  onUpdateSubtitlePosition,
+  onUpdateOverlayPosition,
+  onSelectOverlay
 }: MontagePreviewStageProps) {
   const [panDrag, setPanDrag] = useState<PanDragState | null>(null);
   const panDragRef = useRef<PanDragState | null>(null);
@@ -128,9 +143,52 @@ export function MontagePreviewStage({
     frameHeight: number;
     posY: number;
   } | null>(null);
+  const [ovDrag, setOvDrag] = useState<{
+    overlayId: string;
+    startX: number;
+    startY: number;
+    baseX: number;
+    baseY: number;
+    frameWidth: number;
+    frameHeight: number;
+    x: number;
+    y: number;
+    moved: boolean;
+  } | null>(null);
+  const ovDragRef = useRef<typeof ovDrag>(null);
+  const overlayVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
   const frameBoxRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+
+  // Sync V2 video overlay playback with master timeline playhead
+  useEffect(() => {
+    overlayVideoRefs.current.forEach((vidEl, ovId) => {
+      const ov = activeOverlays.find((item) => item.id === ovId);
+      if (!ov) {
+        if (!vidEl.paused) vidEl.pause();
+        return;
+      }
+      const clip = ov.clipId && clipMap ? clipMap.get(ov.clipId) : undefined;
+      if (!clip || clip.type !== 'video') return;
+      const elapsed = Math.max(0, currentTime - ov.timelineStart);
+      const targetTime = Math.max(
+        0,
+        Math.min(Math.max(0, (clip.duration || 1) - 0.02), (ov.sourceStart || 0) + elapsed)
+      );
+      vidEl.volume = isMuted || ov.muted ? 0 : Math.min(1, volume * (ov.volume ?? 0.75));
+      if (Math.abs(vidEl.currentTime - targetTime) > (isPlaying ? 0.35 : 0.08)) {
+        try {
+          vidEl.currentTime = targetTime;
+        } catch {}
+      }
+      if (isPlaying && vidEl.paused) {
+        void vidEl.play().catch(() => {});
+      } else if (!isPlaying && !vidEl.paused) {
+        vidEl.pause();
+      }
+    });
+  }, [activeOverlays, clipMap, currentTime, isPlaying, isMuted, volume]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -262,7 +320,7 @@ export function MontagePreviewStage({
         data-testid="preview-canvas-stage"
         className="flex-1 min-h-0 relative flex items-center justify-center bg-[#07080A] p-2.5 sm:p-3 overflow-hidden"
       >
-        {!hasClips ? (
+        {!hasClips && activeOverlays.length === 0 ? (
           <div className="w-full max-w-md rounded-2xl border border-dashed border-white/[0.15] bg-[#13151A]/85 px-5 py-5 sm:px-6 sm:py-9 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
             <div className="studio-icon-badge w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center">
               <Film className="w-5 h-5 sm:w-6 sm:h-6 text-[#2DD4DF]" />
@@ -307,10 +365,19 @@ export function MontagePreviewStage({
             onPointerCancel={(e) => finishStagePointerDrag(e, false)}
             style={fittedFrameStyle}
             title={canDragPan ? 'Przeciągnij palcem lub myszą, aby przesunąć kadr' : undefined}
-            className={`relative bg-black overflow-hidden rounded-lg shadow-[0_12px_40px_rgba(0,0,0,0.65)] ring-1 ring-white/[0.08] flex items-center justify-center shrink-0 ${
+            className={`relative bg-[#0B0D12] overflow-hidden rounded-lg shadow-[0_12px_40px_rgba(0,0,0,0.65)] ring-1 ring-white/[0.08] flex items-center justify-center shrink-0 ${
               canDragPan ? 'touch-none cursor-grab active:cursor-grabbing' : ''
             }`}
           >
+            {!hasClips && (
+              <div className="absolute inset-0 z-0 flex flex-col items-center justify-center gap-2 pointer-events-none select-none opacity-45 px-4 text-center">
+                <Film className="w-6 h-6 text-[#2DD4DF]" />
+                <span className="text-xs text-[#A9B3C1]">
+                  Warstwa V1 pusta — zaimportuj główne wideo lub zdjęcie
+                </span>
+              </div>
+            )}
+
             {/* Blurred fill backdrop when fitMode === 'blur' */}
             {activeItem?.fitMode === 'blur' && activeSourceUrl && (
               <div
@@ -323,7 +390,7 @@ export function MontagePreviewStage({
             )}
 
             {/* Main Video or Image Layer */}
-            {activeClip?.type === 'image' ? (
+            {hasClips && (activeClip?.type === 'image' ? (
               activeSourceUrl && (
                 <img
                   src={activeSourceUrl}
@@ -350,7 +417,7 @@ export function MontagePreviewStage({
                   transform: transformStyle
                 }}
               />
-            )}
+            ))}
 
             {/* Framing Crosshair & Live Coordinates While Dragging */}
             {panDrag?.moved && (
@@ -419,24 +486,302 @@ export function MontagePreviewStage({
               </>
             )}
 
-            {/* Title / Outro Card */}
-            {(activeTitleCard || activeOutroCard) && (
-              <div
-                className="absolute inset-0 z-35 flex flex-col items-center justify-center p-6 text-center pointer-events-none"
-                style={{
-                  backgroundColor: (activeTitleCard || activeOutroCard)?.backgroundColor || 'rgba(13,15,18,0.75)'
-                }}
-              >
-                <p className="font-display text-xl sm:text-3xl font-bold text-white tracking-tight">
-                  {(activeTitleCard || activeOutroCard)?.text}
-                </p>
-                {(activeTitleCard || activeOutroCard)?.subtitle && (
-                  <p className="mt-1.5 text-xs sm:text-sm text-[#2DD4DF] font-medium">
-                    {(activeTitleCard || activeOutroCard)?.subtitle}
-                  </p>
-                )}
-              </div>
-            )}
+            {/* V2 Overlays: PiP, B-roll, Lower-Thirds & Stickers */}
+            {activeOverlays.map((ov) => {
+              const rawElapsed = Math.max(0, currentTime - ov.timelineStart);
+              const previewElapsed =
+                !isPlaying && rawElapsed < 0.08 ? Math.min(0.45, ov.duration * 0.35) : rawElapsed;
+              const visual = computeOverlayVisualState(ov, previewElapsed);
+              if (visual.opacity <= 0.01) return null;
+              const liveX = ovDrag?.overlayId === ov.id ? ovDrag.x : ov.x;
+              const liveY = ovDrag?.overlayId === ov.id ? ovDrag.y : ov.y;
+              const isSelectedOv = selectedOverlayId === ov.id;
+              const ovClip = ov.clipId && clipMap ? clipMap.get(ov.clipId) : undefined;
+              const ovSrc = ovClip ? ovClip.objectUrl || ovClip.thumbnailUrl : '';
+              const isFullBroll = ov.kind === 'broll' && ov.widthPct >= 0.94;
+              const canDragOv = Boolean(onUpdateOverlayPosition && !isFullBroll);
+
+              const handleOvDown = (e: React.PointerEvent<HTMLDivElement>) => {
+                e.stopPropagation();
+                onSelectOverlay?.(ov.id);
+                if (!canDragOv) return;
+                const boxRect = frameBoxRef.current?.getBoundingClientRect();
+                if (!boxRect || boxRect.width <= 0 || boxRect.height <= 0) return;
+                const init = {
+                  overlayId: ov.id,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  baseX: ov.x,
+                  baseY: ov.y,
+                  frameWidth: boxRect.width,
+                  frameHeight: boxRect.height,
+                  x: ov.x,
+                  y: ov.y,
+                  moved: false
+                };
+                ovDragRef.current = init;
+                setOvDrag(init);
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+              };
+
+              const handleOvMove = (e: React.PointerEvent<HTMLDivElement>) => {
+                const d = ovDragRef.current;
+                if (!d || d.overlayId !== ov.id) return;
+                e.stopPropagation();
+                const dx = e.clientX - d.startX;
+                const dy = e.clientY - d.startY;
+                const moved = d.moved || Math.hypot(dx, dy) >= 3;
+                if (!moved) return;
+                const clampPos = (v: number) => Math.max(0.08, Math.min(0.92, Math.round(v * 1000) / 1000));
+                const next = {
+                  ...d,
+                  x: clampPos(d.baseX + dx / d.frameWidth),
+                  y: clampPos(d.baseY + dy / d.frameHeight),
+                  moved: true
+                };
+                ovDragRef.current = next;
+                setOvDrag(next);
+              };
+
+              const handleOvUp = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+                const d = ovDragRef.current;
+                if (!d || d.overlayId !== ov.id) return;
+                e.stopPropagation();
+                e.currentTarget.releasePointerCapture?.(e.pointerId);
+                if (commit && d.moved && onUpdateOverlayPosition) {
+                  onUpdateOverlayPosition(ov.id, d.x, d.y);
+                }
+                ovDragRef.current = null;
+                setOvDrag(null);
+              };
+
+              const stickerPreset =
+                ov.kind === 'sticker'
+                  ? STICKER_PRESETS.find((s) => s.id === ov.stickerId) || STICKER_PRESETS[0]
+                  : null;
+
+              return (
+                <div
+                  key={ov.id}
+                  onPointerDown={handleOvDown}
+                  onPointerMove={handleOvMove}
+                  onPointerUp={(e) => handleOvUp(e, true)}
+                  onPointerCancel={(e) => handleOvUp(e, false)}
+                  title={canDragOv ? 'Przeciągnij nakładkę V2 w kadrze' : ov.name}
+                  className={`absolute z-[32] select-none ${
+                    canDragOv ? 'cursor-move touch-none' : 'pointer-events-none'
+                  } ${
+                    isSelectedOv && !isFullBroll ? 'ring-2 ring-[#00C2CB] ring-offset-1 ring-offset-black/40' : ''
+                  }`}
+                  style={
+                    isFullBroll
+                      ? {
+                          inset: 0,
+                          opacity: visual.opacity,
+                          transform: `translate(${visual.translateXPct}%, ${visual.translateYPct}%) scale(${visual.scale})`
+                        }
+                      : {
+                          left: `${liveX * 100}%`,
+                          top: `${liveY * 100}%`,
+                          width: ov.kind === 'pip' || ov.kind === 'broll' ? `${ov.widthPct * 100}%` : undefined,
+                          opacity: visual.opacity,
+                          transform: `translate(calc(-50% + ${visual.translateXPct}%), calc(-50% + ${visual.translateYPct}%)) scale(${visual.scale})`,
+                          borderRadius: `${ov.borderRadius}px`
+                        }
+                  }
+                >
+                  {(ov.kind === 'pip' || ov.kind === 'broll') && ovClip && (
+                    <div
+                      className="w-full h-full overflow-hidden shadow-[0_10px_28px_rgba(0,0,0,0.65)]"
+                      style={{
+                        borderRadius: isFullBroll ? 0 : `${ov.borderRadius}px`,
+                        border:
+                          !isFullBroll && ov.borderColor && ov.borderColor !== 'transparent'
+                            ? `2px solid ${ov.borderColor}`
+                            : 'none',
+                        aspectRatio: isFullBroll
+                          ? undefined
+                          : `${Math.max(1, ovClip.width || 16)} / ${Math.max(1, ovClip.height || 9)}`
+                      }}
+                    >
+                      {ovClip.type === 'image' ? (
+                        <img
+                          src={ovSrc}
+                          alt={ov.name}
+                          draggable={false}
+                          className="w-full h-full object-cover pointer-events-none"
+                        />
+                      ) : (
+                        <video
+                          ref={(el) => {
+                            if (el) overlayVideoRefs.current.set(ov.id, el);
+                            else overlayVideoRefs.current.delete(ov.id);
+                          }}
+                          src={ovSrc}
+                          playsInline
+                          preload="metadata"
+                          muted={isMuted || Boolean(ov.muted)}
+                          className="w-full h-full object-cover pointer-events-none"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {ov.kind === 'lower_third' && (
+                    <div
+                      className={`px-3.5 py-2 shadow-[0_10px_26px_rgba(0,0,0,0.6)] border border-white/15 flex items-center gap-2.5 max-w-[290px] sm:max-w-[340px] ${
+                        ov.lowerThirdVariant === 'glass_pill'
+                          ? 'rounded-full bg-[#0F141C]/85 backdrop-blur-md'
+                          : ov.lowerThirdVariant === 'editorial_tag'
+                            ? 'rounded-lg bg-[#0B0D12]/90 border-t-2'
+                            : 'rounded-lg bg-[#0C0F16]/90'
+                      }`}
+                      style={{
+                        borderTopColor:
+                          ov.lowerThirdVariant === 'editorial_tag'
+                            ? ov.accentColor || '#00C2CB'
+                            : undefined
+                      }}
+                    >
+                      {ov.lowerThirdVariant !== 'glass_pill' &&
+                        ov.lowerThirdVariant !== 'editorial_tag' && (
+                          <span
+                            className="w-1 self-stretch rounded-full shrink-0"
+                            style={{ backgroundColor: ov.accentColor || '#00C2CB' }}
+                          />
+                        )}
+                      <div className="min-w-0 text-left">
+                        <p className="text-xs sm:text-sm font-bold text-white leading-tight truncate">
+                          {ov.titleText || ov.name}
+                        </p>
+                        {ov.subtitleText && (
+                          <p
+                            className="text-[10.5px] sm:text-xs font-medium leading-tight truncate mt-0.5"
+                            style={{
+                              color:
+                                ov.lowerThirdVariant === 'editorial_tag'
+                                  ? '#CBD5E1'
+                                  : ov.accentColor || '#00C2CB'
+                            }}
+                          >
+                            {ov.subtitleText}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {ov.kind === 'sticker' && stickerPreset && (
+                    <div
+                      className="px-3 py-1.5 font-extrabold text-[11px] sm:text-xs tracking-wide uppercase flex items-center gap-1.5 shadow-[0_8px_20px_rgba(0,0,0,0.5)] whitespace-nowrap"
+                      style={{
+                        backgroundColor: stickerPreset.bgColor,
+                        color: stickerPreset.textColor,
+                        border: `1.5px solid ${ov.accentColor || stickerPreset.accentColor}`,
+                        borderRadius: `${ov.borderRadius || 999}px`
+                      }}
+                    >
+                      {stickerPreset.id === 'rec_badge' && (
+                        <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
+                      )}
+                      <span>{ov.stickerLabel || stickerPreset.label}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Animated Title / Outro Card */}
+            {(activeTitleCard || activeOutroCard) &&
+              activeItem &&
+              (() => {
+                const isIntro = Boolean(activeTitleCard);
+                const card = (activeTitleCard || activeOutroCard)!;
+                const itemOffset = Math.max(0, currentTime - activeItem.timelineStart);
+                const outroStart = Math.max(0, activeItem.duration - card.duration);
+                const rawCardElapsed = isIntro ? itemOffset : Math.max(0, itemOffset - outroStart);
+                const cardElapsed =
+                  !isPlaying && rawCardElapsed < 0.08 ? Math.min(0.6, card.duration * 0.35) : rawCardElapsed;
+                const anim = computeCardAnimationState(card, cardElapsed);
+                const accent = card.accentColor || '#2DD4DF';
+                const cardStyle = card.templateStyle || 'minimal';
+                const rawText = card.text || '';
+                const visibleText =
+                  card.animation === 'typewriter'
+                    ? rawText.slice(0, anim.visibleCharsCount) +
+                      (anim.visibleCharsCount < rawText.length ? '|' : '')
+                    : rawText;
+
+                return (
+                  <div
+                    className="absolute inset-0 z-[35] flex flex-col items-center justify-center p-6 text-center pointer-events-none"
+                    style={{
+                      backgroundColor: card.backgroundColor || 'rgba(11, 13, 18, 0.78)',
+                      opacity: anim.opacity
+                    }}
+                  >
+                    {cardStyle === 'neon_burst' && (
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 pointer-events-none"
+                        style={{
+                          background: `radial-gradient(circle, ${accent}33 0%, transparent 65%)`
+                        }}
+                      />
+                    )}
+                    <div
+                      className={`relative flex flex-col items-center max-w-[85%] ${
+                        cardStyle === 'editorial_card'
+                          ? 'px-6 py-4 rounded-xl bg-[#0F1219]/90 border border-white/15 border-l-4'
+                          : ''
+                      }`}
+                      style={{
+                        borderLeftColor: cardStyle === 'editorial_card' ? accent : undefined,
+                        transform: `translateY(${anim.translateYPct}%) scale(${anim.scale})`
+                      }}
+                    >
+                      {cardStyle === 'cinema_bar' && (
+                        <div
+                          className="h-0.5 mb-3 rounded-full"
+                          style={{
+                            width: `${Math.round(anim.accentLineProgress * 120)}px`,
+                            backgroundColor: accent
+                          }}
+                        />
+                      )}
+                      <p className="font-display text-xl sm:text-3xl font-extrabold text-white tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)]">
+                        {visibleText}
+                      </p>
+                      {(cardStyle === 'neon_burst' || cardStyle === 'minimal') && (
+                        <div
+                          className="h-0.5 mt-2 rounded-full"
+                          style={{
+                            width: `${Math.round(anim.accentLineProgress * 96)}px`,
+                            backgroundColor: accent
+                          }}
+                        />
+                      )}
+                      {card.subtitle && (
+                        <p
+                          className="mt-2 text-xs sm:text-sm font-semibold"
+                          style={{ color: accent }}
+                        >
+                          {card.subtitle}
+                        </p>
+                      )}
+                      {cardStyle === 'cinema_bar' && (
+                        <div
+                          className="h-0.5 mt-3 rounded-full"
+                          style={{
+                            width: `${Math.round(anim.accentLineProgress * 120)}px`,
+                            backgroundColor: accent
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
             {/* Subtitles (directly draggable vertically on preview) */}
             {subDrag && (

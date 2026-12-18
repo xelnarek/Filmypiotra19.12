@@ -13,12 +13,14 @@ import {
   Blend,
   Crop,
   Copy,
-  Trash2
+  Trash2,
+  Layers
 } from 'lucide-react';
 
 export type MobileCapCutSheet =
   | null
   | 'media'
+  | 'overlays'
   | 'subtitles'
   | 'audio'
   | 'color'
@@ -70,6 +72,13 @@ export function MobileCapCutBar({
       icon: Film,
       active: activeSheet === 'media',
       onClick: () => onOpenSheet('media')
+    },
+    {
+      id: 'overlays',
+      label: 'Nakładki',
+      icon: Layers,
+      active: activeSheet === 'overlays',
+      onClick: () => onOpenSheet('overlays')
     },
     {
       id: 'subtitles',
@@ -201,7 +210,7 @@ export function MobileCapCutBar({
           })}
         </div>
       ) : (
-        <div className="w-full grid grid-cols-6 gap-0.5">
+        <div className="w-full flex items-center gap-0.5 overflow-x-auto no-scrollbar snap-x snap-mandatory">
           {actions.map((action) => {
             const Icon = action.icon;
             const colorClass = action.active
@@ -214,10 +223,10 @@ export function MobileCapCutBar({
                 key={action.id}
                 type="button"
                 onClick={action.onClick}
-                className={`relative min-w-0 min-h-[44px] px-0.5 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer ${colorClass}`}
+                className={`relative snap-start flex-1 min-w-[54px] min-h-[44px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${colorClass}`}
               >
                 <Icon className="w-[17px] h-[17px] shrink-0" />
-                <span className="text-[10.5px] leading-none font-medium whitespace-nowrap truncate max-w-full">
+                <span className="text-[10.5px] leading-none font-medium whitespace-nowrap">
                   {action.label}
                 </span>
               </button>

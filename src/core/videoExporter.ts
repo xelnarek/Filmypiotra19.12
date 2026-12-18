@@ -9,6 +9,8 @@ import {
   getSubtitleStylePalette,
   getTotalTimelineDuration
 } from './timelineEngine';
+import { getOrCreateSfxWavUrl } from './sfxLibrary';
+import { drawAnimatedCardOnCanvas, drawOverlayItemOnCanvas } from './overlayRenderer';
 
 export interface RenderExportOptions {
   resolution: ExportResolution;
@@ -280,9 +282,13 @@ export async function renderProjectToVideo(
     ? (navigator as Navigator & { wakeLock?: { request: (type: 'screen') => Promise<WakeLockHandle> } })
     : undefined;
 
+  const overlayItems = [...(project.overlayItems || [])].sort(
+    (a, b) => a.timelineStart - b.timelineStart
+  );
   const clipMap = new Map(project.mediaLibrary.map((clip) => [clip.id, clip]));
   const imageCache = new Map<string, HTMLImageElement>();
   const videoCache = new Map<string, HTMLVideoElement>();
+  const overlayVideoCache = new Map<string, HTMLVideoElement>();
   const failedSources = new Set<string>();
 
   const uniqueClipsToLoad = new Map<string, NonNullable<ReturnType<typeof clipMap.get>>>();
@@ -294,6 +300,17 @@ export async function renderProjectToVideo(
       continue;
     }
     if (clip.type === 'image' || clip.type === 'video') {
+      uniqueClipsToLoad.set(clip.id, clip);
+    }
+  }
+  for (const ov of overlayItems) {
+    if (!ov.clipId) continue;
+    const clip = clipMap.get(ov.clipId);
+    if (!clip) {
+      failedSources.add(`Brak nakładki: ${ov.name}`);
+      continue;
+    }
+    if (clip.type === 'image') {
       uniqueClipsToLoad.set(clip.id, clip);
     }
   }
@@ -322,7 +339,29 @@ export async function renderProjectToVideo(
     );
   }
 
-  if (failedSources.size > 0) {
+  // Dedicated video elements per V2 video overlay so V2 seeks/playback never collide with V1
+  const videoOverlays = overlayItems.filter((ov) => {
+    if (!ov.clipId) return false;
+    return clipMap.get(ov.clipId)?.type === 'video';
+  });
+  for (let i = 0; i < videoOverlays.length; i += 4) {
+    if (options.signal?.aborted) throw new Error('Eksport został anulowany.');
+    const batch = videoOverlays.slice(i, i + 4);
+    await Promise.all(
+      batch.map(async (ov) => {
+        const clip = ov.clipId ? clipMap.get(ov.clipId) : undefined;
+        if (!clip?.objectUrl) {
+          failedSources.add(ov.name);
+          return;
+        }
+        const vid = await loadVideo(clip.objectUrl);
+        if (vid) overlayVideoCache.set(ov.id, vid);
+        else failedSources.add(clip.name);
+      })
+    );
+  }
+
+  const releaseCachedVideos = () => {
     videoCache.forEach((video) => {
       try {
         video.pause();
@@ -330,8 +369,20 @@ export async function renderProjectToVideo(
         video.load();
       } catch {}
     });
+    overlayVideoCache.forEach((video) => {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {}
+    });
     videoCache.clear();
+    overlayVideoCache.clear();
     imageCache.clear();
+  };
+
+  if (failedSources.size > 0) {
+    releaseCachedVideos();
     canvas.remove();
     const names = Array.from(failedSources).slice(0, 4).join(', ');
     const remaining = failedSources.size > 4 ? ` i ${failedSources.size - 4} kolejnych` : '';
@@ -340,19 +391,17 @@ export async function renderProjectToVideo(
     );
   }
 
-  const missingAudioTracks = project.audioTracks.filter(
+  const resolvedAudioTracks = project.audioTracks.map((track) =>
+    track.sfxId && !track.objectUrl
+      ? { ...track, objectUrl: getOrCreateSfxWavUrl(track.sfxId) }
+      : track
+  );
+
+  const missingAudioTracks = resolvedAudioTracks.filter(
     (track) => !track.muted && track.duration > 0 && !track.objectUrl
   );
   if (missingAudioTracks.length > 0) {
-    videoCache.forEach((video) => {
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    });
-    videoCache.clear();
-    imageCache.clear();
+    releaseCachedVideos();
     canvas.remove();
     const names = missingAudioTracks.slice(0, 3).map((track) => track.name).join(', ');
     throw new Error(
@@ -361,6 +410,7 @@ export async function renderProjectToVideo(
   }
 
   if (options.signal?.aborted) {
+    releaseCachedVideos();
     canvas.remove();
     throw new Error('Eksport został anulowany.');
   }
@@ -370,20 +420,20 @@ export async function renderProjectToVideo(
     const clip = clipMap.get(item.clipId);
     return Boolean(clip && clip.type === 'video' && clip.hasAudio && clip.objectUrl);
   });
-  const activeAudioTracks = project.audioTracks.filter((track) => !track.muted && track.duration > 0);
+  const activeOverlayVideosWithAudio = videoOverlays.filter((ov) => {
+    if (ov.muted) return false;
+    const clip = ov.clipId ? clipMap.get(ov.clipId) : undefined;
+    return Boolean(clip && clip.type === 'video' && clip.hasAudio && clip.objectUrl);
+  });
+  const activeAudioTracks = resolvedAudioTracks.filter((track) => !track.muted && track.duration > 0);
   const audioDecodeFailures: string[] = [];
-  const shouldMixAudio = activeVideoItemsWithAudio.length > 0 || activeAudioTracks.length > 0;
+  const shouldMixAudio =
+    activeVideoItemsWithAudio.length > 0 ||
+    activeOverlayVideosWithAudio.length > 0 ||
+    activeAudioTracks.length > 0;
 
   if (shouldMixAudio && typeof AudioContext === 'undefined') {
-    videoCache.forEach((video) => {
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    });
-    videoCache.clear();
-    imageCache.clear();
+    releaseCachedVideos();
     canvas.remove();
     throw new Error('Ta przeglądarka nie obsługuje miksowania audio wymaganego przez ten projekt.');
   }
@@ -459,6 +509,13 @@ export async function renderProjectToVideo(
           if (!buffer) audioDecodeFailures.push(`dźwięk wideo: ${clip.name}`);
         }
       }
+      for (const ov of activeOverlayVideosWithAudio) {
+        const clip = ov.clipId ? clipMap.get(ov.clipId) : undefined;
+        if (clip?.objectUrl) {
+          const buffer = await decodeUrl(clip.objectUrl);
+          if (!buffer) audioDecodeFailures.push(`nakładka wideo: ${clip.name}`);
+        }
+      }
       for (const track of activeAudioTracks) {
         const buffer = await decodeUrl(track.objectUrl);
         if (!buffer) audioDecodeFailures.push(track.name);
@@ -473,7 +530,7 @@ export async function renderProjectToVideo(
 
       const activeCtx = audioCtx;
 
-      // 1. Prepare native audio schedulers for unmuted video clips
+      // 1. Prepare native audio schedulers for unmuted video clips (V1 + V2)
       for (const item of activeVideoItemsWithAudio) {
         const clip = clipMap.get(item.clipId);
         if (!clip?.objectUrl) continue;
@@ -497,6 +554,36 @@ export async function renderProjectToVideo(
             srcNode.connect(clipGain);
             clipGain.connect(masterGain);
             srcNode.start(baseStartTime + item.timelineStart, startOffset, maxSpan);
+            audioSources.push(srcNode);
+          } catch {}
+        });
+      }
+
+      for (const ov of activeOverlayVideosWithAudio) {
+        const clip = ov.clipId ? clipMap.get(ov.clipId) : undefined;
+        if (!clip?.objectUrl) continue;
+        const audioBuf = decodedAudioCache.get(clip.objectUrl) || null;
+        if (!audioBuf) continue;
+
+        const startOffset = Math.max(0, Math.min(audioBuf.duration - 0.05, ov.sourceStart || 0));
+        const maxSpan = Math.min(
+          audioBuf.duration - startOffset,
+          ov.duration,
+          Math.max(0, totalDuration - ov.timelineStart)
+        );
+        if (maxSpan <= 0.05) continue;
+
+        hasMixedAudio = true;
+        audioStartCallbacks.push((baseStartTime) => {
+          try {
+            const srcNode = activeCtx.createBufferSource();
+            srcNode.buffer = audioBuf;
+
+            const ovGain = activeCtx.createGain();
+            ovGain.gain.value = Math.max(0, Math.min(1.5, ov.volume ?? 0.8));
+            srcNode.connect(ovGain);
+            ovGain.connect(masterGain);
+            srcNode.start(baseStartTime + Math.max(0, ov.timelineStart), startOffset, maxSpan);
             audioSources.push(srcNode);
           } catch {}
         });
@@ -582,14 +669,7 @@ export async function renderProjectToVideo(
   if (audioDecodeFailures.length > 0 || audioSetupFailure) {
     if (audioCtx) await audioCtx.close().catch(() => {});
     combinedTracks.forEach((track) => track.stop());
-    videoCache.forEach((video) => {
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    });
-    videoCache.clear();
+    releaseCachedVideos();
     imageCache.clear();
     canvas.remove();
 
@@ -626,11 +706,8 @@ export async function renderProjectToVideo(
     } catch {
       if (audioCtx) await audioCtx.close().catch(() => {});
       combinedTracks.forEach((track) => track.stop());
-      videoCache.forEach((video) => {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      });
+      releaseCachedVideos();
+      imageCache.clear();
       canvas.remove();
       throw new Error('Przeglądarka nie potrafi utworzyć pliku w wybranym formacie. Spróbuj profilu 720p / 30 FPS.');
     }
@@ -671,48 +748,20 @@ export async function renderProjectToVideo(
       }
       activePlayingVideoId = null;
     }
+    overlayVideoCache.forEach((vid) => {
+      if (!vid.paused) {
+        try {
+          vid.pause();
+        } catch {}
+      }
+    });
   };
 
   const drawCardOverlay = (
     card: NonNullable<(typeof sortedItems)[number]['titleCard']>,
-    elapsed: number,
-    cardDuration: number
+    elapsed: number
   ) => {
-    const enterRatio = Math.min(1, Math.max(0, elapsed / 0.35));
-    const exitRemaining = Math.max(0, cardDuration - elapsed);
-    const exitRatio = Math.min(1, exitRemaining / 0.25);
-    const alpha = Math.min(enterRatio, exitRatio);
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-    ctx.fillStyle = card.backgroundColor || 'rgba(11,12,15,0.68)';
-    ctx.fillRect(0, 0, width, height);
-
-    let yOffset = 0;
-    let scale = 1;
-    if (card.animation === 'slide_up') {
-      yOffset = (1 - enterRatio) * height * 0.04;
-    } else if (card.animation === 'pop_scale') {
-      scale = 0.88 + enterRatio * 0.12;
-    } else if (card.animation === 'zoom_fade') {
-      scale = 1.06 - enterRatio * 0.06;
-    }
-
-    ctx.translate(width / 2, height / 2 + yOffset);
-    ctx.scale(scale, scale);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(0,0,0,0.6)';
-    ctx.shadowBlur = 14;
-    ctx.font = `800 ${Math.round(height * 0.056)}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(card.text, 0, card.subtitle ? -height * 0.024 : 0, width * 0.86);
-
-    if (card.subtitle) {
-      ctx.fillStyle = '#2DD4DF';
-      ctx.font = `600 ${Math.round(height * 0.027)}px "Plus Jakarta Sans", sans-serif`;
-      ctx.fillText(card.subtitle, 0, height * 0.036, width * 0.86);
-    }
-    ctx.restore();
+    drawAnimatedCardOnCanvas(ctx, card, elapsed, width, height);
   };
 
   const drawFrameAt = async (t: number) => {
@@ -860,7 +909,7 @@ export async function renderProjectToVideo(
       }
 
       if (activeItem.titleCard?.enabled && itemOffset < activeItem.titleCard.duration) {
-        drawCardOverlay(activeItem.titleCard, itemOffset, activeItem.titleCard.duration);
+        drawCardOverlay(activeItem.titleCard, itemOffset);
       }
 
       if (
@@ -868,12 +917,46 @@ export async function renderProjectToVideo(
         itemOffset >= Math.max(0, activeItem.duration - activeItem.outroCard.duration)
       ) {
         const outroStart = Math.max(0, activeItem.duration - activeItem.outroCard.duration);
-        drawCardOverlay(
-          activeItem.outroCard,
-          itemOffset - outroStart,
-          activeItem.outroCard.duration
-        );
+        drawCardOverlay(activeItem.outroCard, itemOffset - outroStart);
       }
+    }
+
+    // V2 Overlays: PiP, B-roll, Lower-Thirds, and Stickers
+    for (const ov of overlayItems) {
+      const ovEnd = ov.timelineStart + ov.duration;
+      const isOvActive = safeT >= ov.timelineStart && safeT < ovEnd;
+      const ovVid = overlayVideoCache.get(ov.id);
+      if (!isOvActive) {
+        if (ovVid && !ovVid.paused) {
+          try {
+            ovVid.pause();
+          } catch {}
+        }
+        continue;
+      }
+
+      const ovElapsed = Math.max(0, safeT - ov.timelineStart);
+      let ovSourceEl: HTMLImageElement | HTMLVideoElement | undefined;
+      if (ov.clipId) {
+        const ovClip = clipMap.get(ov.clipId);
+        if (ovClip?.type === 'image') {
+          ovSourceEl = imageCache.get(ovClip.id);
+        } else if (ovClip?.type === 'video' && ovVid) {
+          const clipDurLimit =
+            Number.isFinite(ovVid.duration) && ovVid.duration > 0 ? ovVid.duration - 0.03 : Infinity;
+          const targetTime = Math.min(clipDurLimit, (ov.sourceStart || 0) + ovElapsed);
+          if (!ovVid.seeking && Math.abs(ovVid.currentTime - targetTime) > 0.35) {
+            await seekVideo(ovVid, targetTime, 350);
+          }
+          if (ovVid.paused && targetTime < clipDurLimit) {
+            ovVid.muted = true;
+            ovVid.play().catch(() => {});
+          }
+          ovSourceEl = ovVid;
+        }
+      }
+
+      drawOverlayItemOnCanvas(ctx, ov, ovElapsed, width, height, ovSourceEl);
     }
 
     if (options.includeSubtitles) {
@@ -1142,15 +1225,7 @@ export async function renderProjectToVideo(
       await audioCtx.close().catch(() => {});
     }
     combinedTracks.forEach((track) => track.stop());
-    videoCache.forEach((video) => {
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    });
-    videoCache.clear();
-    imageCache.clear();
+    releaseCachedVideos();
     blurCanvas.width = 0;
     blurCanvas.height = 0;
     canvas.width = 0;

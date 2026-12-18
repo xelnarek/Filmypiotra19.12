@@ -633,6 +633,7 @@ export function applySmartMontagePlan(
     ...project,
     settings: nextSettings,
     timelineItems: nextItems,
+    overlayItems: project.overlayItems || [],
     textLayers: nextTextLayers
   };
 }

@@ -8,6 +8,7 @@ import {
   type KenBurnsPreset,
   type MediaClip,
   type MediaType,
+  type OverlayItem,
   type ProjectSequence,
   type ProjectSettings,
   type ProjectState,
@@ -195,7 +196,7 @@ export function findAudioSourceClip(
   return sameName.length === 1 ? sameName[0] : undefined;
 }
 
-/** Removes deleted media and every audio lane that depends on a deleted audio asset. */
+/** Removes deleted media and every audio/overlay lane that depends on a deleted asset. */
 export function removeMediaClipsFromProject(
   project: ProjectState,
   clipIds: string[]
@@ -217,18 +218,21 @@ export function removeMediaClipsFromProject(
   );
 
   const keepAudioTrack = (track: AudioTrackItem) => !removedAudioTrackIds.has(track.id);
+  const keepOverlay = (overlay: OverlayItem) => !overlay.clipId || !removedIds.has(overlay.clipId);
   return {
     ...project,
     mediaLibrary: project.mediaLibrary.filter((clip) => !removedIds.has(clip.id)),
     timelineItems: resequenceTimelineItems(
       project.timelineItems.filter((item) => !removedIds.has(item.clipId))
     ),
+    overlayItems: (project.overlayItems || []).filter(keepOverlay),
     audioTracks: project.audioTracks.filter(keepAudioTrack),
     sequences: project.sequences.map((sequence) => ({
       ...sequence,
       timelineItems: resequenceTimelineItems(
         sequence.timelineItems.filter((item) => !removedIds.has(item.clipId))
       ),
+      overlayItems: (sequence.overlayItems || []).filter(keepOverlay),
       audioTracks: sequence.audioTracks.filter(keepAudioTrack)
     }))
   };
@@ -411,11 +415,17 @@ export function editAudioTrackInTimeline(
 
 export function syncMediaUsage(
   mediaLibrary: MediaClip[],
-  timelineItems: TimelineItem[]
+  timelineItems: TimelineItem[],
+  overlayItems: OverlayItem[] = []
 ): MediaClip[] {
   const counts = new Map<string, number>();
   for (const item of timelineItems) {
     counts.set(item.clipId, (counts.get(item.clipId) || 0) + 1);
+  }
+  for (const ov of overlayItems) {
+    if (ov.clipId) {
+      counts.set(ov.clipId, (counts.get(ov.clipId) || 0) + 1);
+    }
   }
   return mediaLibrary.map((clip) => {
     const usageCount = counts.get(clip.id) || 0;
@@ -441,6 +451,7 @@ export function flushActiveSequence(project: ProjectState): ProjectSequence[] {
         targetResolution: project.settings.targetResolution,
         targetFps: project.settings.targetFps,
         timelineItems: project.timelineItems,
+        overlayItems: project.overlayItems || [],
         audioTracks: project.audioTracks,
         textLayers: project.textLayers,
         createdAt: project.createdAt,
@@ -457,6 +468,7 @@ export function flushActiveSequence(project: ProjectState): ProjectSequence[] {
           targetResolution: project.settings.targetResolution,
           targetFps: project.settings.targetFps,
           timelineItems: project.timelineItems,
+          overlayItems: project.overlayItems || [],
           audioTracks: project.audioTracks,
           textLayers: project.textLayers,
           updatedAt: new Date().toISOString()
@@ -475,9 +487,10 @@ export function switchProjectSequence(project: ProjectState, targetSequenceId: s
     sequences: flushed,
     activeSequenceId: target.id,
     timelineItems: target.timelineItems,
+    overlayItems: target.overlayItems || [],
     audioTracks: target.audioTracks,
     textLayers: target.textLayers,
-    mediaLibrary: syncMediaUsage(project.mediaLibrary, target.timelineItems),
+    mediaLibrary: syncMediaUsage(project.mediaLibrary, target.timelineItems, target.overlayItems || []),
     settings: {
       ...project.settings,
       aspectRatio: target.aspectRatio,
@@ -521,11 +534,13 @@ export function sanitizeProjectForStorage(project: ProjectState): ProjectState {
     },
     mediaLibrary: (project.mediaLibrary || []).map(cleanClip),
     timelineItems: resequenceTimelineItems(project.timelineItems || []),
+    overlayItems: (project.overlayItems || []).map((o) => ({ ...o })),
     audioTracks: (project.audioTracks || []).map(cleanAudio),
     textLayers: (project.textLayers || []).map((t) => ({ ...t })),
     sequences: (project.sequences || []).map((seq) => ({
       ...seq,
       timelineItems: resequenceTimelineItems(seq.timelineItems || []),
+      overlayItems: (seq.overlayItems || []).map((o) => ({ ...o })),
       audioTracks: (seq.audioTracks || []).map(cleanAudio),
       textLayers: (seq.textLayers || []).map((t) => ({ ...t }))
     }))
@@ -562,9 +577,11 @@ export function rehydrateMediaRefs(
         thumbnailUrl: clip.thumbnailUrl || live.thumbnailUrl || ''
       };
     }),
+    overlayItems: (snapshot.overlayItems || []).map((o) => ({ ...o })),
     audioTracks: (snapshot.audioTracks || []).map(rehydrateAudio),
     sequences: (snapshot.sequences || []).map((seq) => ({
       ...seq,
+      overlayItems: (seq.overlayItems || []).map((o) => ({ ...o })),
       audioTracks: (seq.audioTracks || []).map(rehydrateAudio)
     }))
   };
@@ -588,7 +605,12 @@ export function migrateProjectToLatest(raw: unknown): ProjectState | null {
   };
 
   const timelineItems = resequenceTimelineItems(Array.isArray(obj.timelineItems) ? obj.timelineItems : []);
-  const mediaLibrary = syncMediaUsage(Array.isArray(obj.mediaLibrary) ? obj.mediaLibrary : [], timelineItems);
+  const overlayItems = Array.isArray(obj.overlayItems) ? obj.overlayItems : [];
+  const mediaLibrary = syncMediaUsage(
+    Array.isArray(obj.mediaLibrary) ? obj.mediaLibrary : [],
+    timelineItems,
+    overlayItems
+  );
   const audioTracks = Array.isArray(obj.audioTracks) ? obj.audioTracks : [];
   const textLayers = Array.isArray(obj.textLayers) ? obj.textLayers : [];
 
@@ -602,6 +624,7 @@ export function migrateProjectToLatest(raw: unknown): ProjectState | null {
           targetResolution: s.targetResolution || settings.targetResolution,
           targetFps: s.targetFps || settings.targetFps,
           timelineItems: resequenceTimelineItems(s.timelineItems || []),
+          overlayItems: Array.isArray(s.overlayItems) ? s.overlayItems : [],
           audioTracks: Array.isArray(s.audioTracks) ? s.audioTracks : [],
           textLayers: Array.isArray(s.textLayers) ? s.textLayers : [],
           createdAt: s.createdAt || now,
@@ -615,6 +638,7 @@ export function migrateProjectToLatest(raw: unknown): ProjectState | null {
             targetResolution: settings.targetResolution,
             targetFps: settings.targetFps,
             timelineItems,
+            overlayItems,
             audioTracks,
             textLayers,
             createdAt: obj.createdAt || now,
@@ -631,6 +655,7 @@ export function migrateProjectToLatest(raw: unknown): ProjectState | null {
     settings,
     mediaLibrary,
     timelineItems,
+    overlayItems,
     audioTracks,
     textLayers,
     sequences,
@@ -707,6 +732,53 @@ export function editSubtitleInTimeline(
   }
 
   // trim-end
+  const maxDur = Math.max(minDuration, safeDurTotal - currentStart);
+  const nextDur = Math.max(minDuration, Math.min(maxDur, currentEnd - currentStart + deltaSec));
+  return {
+    timelineStart: roundTime(currentStart),
+    duration: roundTime(nextDur)
+  };
+}
+
+/**
+ * Pure helper: moves or trims a V2 overlay item while clamping to timeline bounds.
+ */
+export function editOverlayInTimeline(
+  overlay: OverlayItem,
+  mode: SubtitleEditMode,
+  deltaSec: number,
+  timelineDuration: number,
+  minDuration = 0.4
+): Pick<OverlayItem, 'timelineStart' | 'duration'> {
+  const safeDurTotal = Math.max(
+    minDuration,
+    timelineDuration || overlay.timelineStart + overlay.duration
+  );
+  const currentStart = Math.max(0, overlay.timelineStart);
+  const currentEnd = Math.min(
+    safeDurTotal,
+    currentStart + Math.max(minDuration, overlay.duration)
+  );
+
+  if (mode === 'move') {
+    const dur = Math.min(safeDurTotal, Math.max(minDuration, overlay.duration));
+    const maxStart = Math.max(0, safeDurTotal - dur);
+    const nextStart = Math.max(0, Math.min(maxStart, currentStart + deltaSec));
+    return {
+      timelineStart: roundTime(nextStart),
+      duration: roundTime(dur)
+    };
+  }
+
+  if (mode === 'trim-start') {
+    const maxStart = Math.max(0, currentEnd - minDuration);
+    const nextStart = Math.max(0, Math.min(maxStart, currentStart + deltaSec));
+    return {
+      timelineStart: roundTime(nextStart),
+      duration: roundTime(Math.max(minDuration, currentEnd - nextStart))
+    };
+  }
+
   const maxDur = Math.max(minDuration, safeDurTotal - currentStart);
   const nextDur = Math.max(minDuration, Math.min(maxDur, currentEnd - currentStart + deltaSec));
   return {
@@ -1219,6 +1291,10 @@ export function cloneSequenceForFormat(
     ...track,
     id: `au_${idSuffix}_${idx}`
   }));
+  const clonedOverlays: OverlayItem[] = (source.overlayItems || []).map((overlay, idx) => ({
+    ...overlay,
+    id: `ov_${idSuffix}_${idx}`
+  }));
   const clonedText: TextLayer[] = (source.textLayers || []).map((layer, idx) => ({
     ...layer,
     id: `txt_${idSuffix}_${idx}`
@@ -1231,6 +1307,7 @@ export function cloneSequenceForFormat(
     targetResolution: isVertical ? 'vertical_1080p' : source.targetResolution,
     targetFps: isVertical ? 60 : source.targetFps,
     timelineItems: clonedItems,
+    overlayItems: clonedOverlays,
     audioTracks: clonedAudio,
     textLayers: clonedText,
     createdAt: now,
@@ -1376,6 +1453,7 @@ export function findMissingProjectAssets(project: ProjectState): MissingProjectA
   );
 
   const missingAudioTracks = allAudio.filter((track) => {
+    if (track.sfxId) return false;
     if (track.objectUrl && track.objectUrl.trim() !== '') return false;
     const linked = findAudioSourceClip(track, project.mediaLibrary || []);
     // Avoid double-counting audio tracks already represented by a missing audio MediaClip.
@@ -1427,6 +1505,7 @@ export function buildExportVariantProject(
       variantProject: {
         ...project,
         timelineItems: matchingSeq.timelineItems,
+        overlayItems: matchingSeq.overlayItems || [],
         audioTracks: matchingSeq.audioTracks,
         textLayers: matchingSeq.textLayers,
         settings: {
@@ -1450,6 +1529,7 @@ export function buildExportVariantProject(
     targetResolution: project.settings.targetResolution,
     targetFps: project.settings.targetFps,
     timelineItems: project.timelineItems,
+    overlayItems: project.overlayItems || [],
     audioTracks: project.audioTracks,
     textLayers: project.textLayers,
     createdAt: project.createdAt,
@@ -1474,6 +1554,7 @@ export function buildExportVariantProject(
     variantProject: {
       ...project,
       timelineItems: derived.timelineItems,
+      overlayItems: derived.overlayItems || [],
       audioTracks: derived.audioTracks,
       textLayers: derived.textLayers,
       settings: {

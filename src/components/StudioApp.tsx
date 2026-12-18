@@ -25,7 +25,8 @@ import {
   findMissingProjectAssets,
   resequenceTimelineItems,
   sanitizeProjectForStorage,
-  slugifyFileName
+  slugifyFileName,
+  syncMediaUsage
 } from '../core/timelineEngine';
 import {
   DriveApiError,
@@ -48,6 +49,7 @@ import type {
   AudioTrackItem,
   ExportHistoryItem,
   MediaClip,
+  OverlayItem,
   ProjectState,
   ProjectTemplate,
   TextLayer,
@@ -86,6 +88,10 @@ export function StudioApp() {
     updateAudioTrack,
     removeAudioTrack,
     setTextLayers,
+    addOverlayItem,
+    updateOverlayItem,
+    removeOverlayItem,
+    duplicateOverlayItem,
     createSequence,
     switchSequence,
     duplicateSequenceAsReels,
@@ -571,6 +577,123 @@ export function StudioApp() {
     [importFilesInternal]
   );
 
+  const handleImportOverlayFiles = useCallback(
+    async (
+      files: FileList | File[],
+      mode: 'pip' | 'broll',
+      startTimeSec: number
+    ): Promise<OverlayItem[]> => {
+      const list = Array.from(files);
+      if (list.length === 0) return [];
+      setIsImporting(true);
+
+      const newClips: MediaClip[] = [];
+      const newOverlays: OverlayItem[] = [];
+      let cursor = Math.max(0, startTimeSec);
+
+      try {
+        for (let i = 0; i < list.length; i++) {
+          const file = list[i];
+          let objectUrl: string | undefined;
+          let savedMediaId: string | undefined;
+
+          try {
+            const isImage =
+              file.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name);
+            const isVideo =
+              file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi|wmv|3gp)$/i.test(file.name);
+
+            if (!isImage && !isVideo) {
+              throw new Error('Na warstwie V2 możesz dodać tylko wideo lub grafikę (PNG/JPG/WebP).');
+            }
+
+            const id = `clip_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`;
+            objectUrl = urlRegistry.create(file);
+            savedMediaId = id;
+            await studioStorage.saveMediaBlob(id, file);
+
+            const meta = isImage
+              ? await probeImageMetadata(file, objectUrl)
+              : await probeVideoMetadata(file, objectUrl);
+
+            const clip: MediaClip = {
+              id,
+              name: file.name,
+              type: isImage ? 'image' : 'video',
+              mimeType: file.type || (isImage ? 'image/png' : 'video/mp4'),
+              duration: meta.duration,
+              width: meta.width,
+              height: meta.height,
+              aspectRatio: meta.aspectRatio,
+              orientation: meta.orientation,
+              fps: meta.fps,
+              size: file.size,
+              category: 'broll',
+              status: 'used',
+              usageCount: 1,
+              isFavorite: false,
+              tags: [mode === 'pip' ? 'pip' : 'b-roll'],
+              thumbnailUrl: meta.thumbnailUrl,
+              objectUrl,
+              hasAudio: !isImage && 'hasAudio' in meta ? meta.hasAudio : false,
+              createdAt: new Date().toISOString(),
+              file
+            };
+            newClips.push(clip);
+
+            const overlayDur = Math.max(1, Math.min(meta.duration || 4, isImage ? 4 : meta.duration));
+            newOverlays.push({
+              id: `ov_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+              kind: mode,
+              name: file.name,
+              clipId: id,
+              sourceStart: 0,
+              timelineStart: Number(cursor.toFixed(2)),
+              duration: Number(overlayDur.toFixed(2)),
+              x: mode === 'pip' ? 0.78 : 0.5,
+              y: mode === 'pip' ? 0.24 : 0.5,
+              widthPct: mode === 'pip' ? 0.3 : 0.78,
+              opacity: 1,
+              borderRadius: mode === 'pip' ? 14 : 8,
+              animation: 'fade',
+              volume: 0.7,
+              muted: mode === 'broll' || isImage
+            });
+            cursor += overlayDur;
+          } catch (reason) {
+            if (objectUrl) urlRegistry.release(objectUrl);
+            if (savedMediaId) void studioStorage.deleteMediaBlob(savedMediaId);
+            toast.showError(
+              reason instanceof Error
+                ? `${file.name}: ${reason.message}`
+                : `Nie udało się dodać nakładki „${file.name}”.`
+            );
+          }
+        }
+
+        if (newClips.length > 0 && newOverlays.length > 0) {
+          commitState((prev) => {
+            const nextMedia = [...prev.mediaLibrary, ...newClips];
+            const nextOverlays = [...(prev.overlayItems || []), ...newOverlays];
+            return {
+              ...prev,
+              mediaLibrary: syncMediaUsage(nextMedia, prev.timelineItems, nextOverlays),
+              overlayItems: nextOverlays
+            };
+          });
+          toast.showSuccess(
+            `Dodano ${newOverlays.length} nakładkę (${mode === 'pip' ? 'PiP' : 'B-roll'}) na warstwę V2.`
+          );
+        }
+
+        return newOverlays;
+      } finally {
+        setIsImporting(false);
+      }
+    },
+    [commitState, toast]
+  );
+
   const handleApplyTemplate = useCallback(
     (tpl: ProjectTemplate) => {
       const preset = COLOR_GRADE_PRESETS[tpl.colorPreset];
@@ -819,6 +942,11 @@ export function StudioApp() {
             onUpdateAudioTrack={updateAudioTrack}
             onRemoveAudioTrack={removeAudioTrack}
             onSaveTextLayers={setTextLayers}
+            onAddOverlayItem={addOverlayItem}
+            onUpdateOverlayItem={updateOverlayItem}
+            onRemoveOverlayItem={removeOverlayItem}
+            onDuplicateOverlayItem={duplicateOverlayItem}
+            onImportOverlayFiles={handleImportOverlayFiles}
             onSelectColorPreset={applyColorPreset}
             onUpdateColorGrade={updateColorGrade}
             onChangeAspectRatio={(ratio) => updateSettings({ aspectRatio: ratio })}

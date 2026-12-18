@@ -60,6 +60,7 @@ service cloud.firestore {
         && isValidResolution(data.targetResolution)
         && data.targetFps in [24, 30, 60]
         && data.timelineItems is list && data.timelineItems.size() <= 250
+        && (!('overlayItems' in data) || (data.overlayItems is list && data.overlayItems.size() <= 200))
         && data.audioTracks is list && data.audioTracks.size() <= 50
         && data.textLayers is list && data.textLayers.size() <= 400
         && data.createdAt is timestamp
@@ -130,7 +131,7 @@ service cloud.firestore {
           && isValidId(projectId)
           && isValidId(sequenceId)
           && incoming().keys().hasAll(['ownerId', 'projectId', 'name', 'aspectRatio', 'targetResolution', 'targetFps', 'timelineItems', 'audioTracks', 'textLayers', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'projectId', 'name', 'aspectRatio', 'targetResolution', 'targetFps', 'timelineItems', 'audioTracks', 'textLayers', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'projectId', 'name', 'aspectRatio', 'targetResolution', 'targetFps', 'timelineItems', 'overlayItems', 'audioTracks', 'textLayers', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && isValidSequence(incoming(), userId, projectId)
@@ -145,7 +146,7 @@ service cloud.firestore {
           && incoming().projectId == existing().projectId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'aspectRatio', 'targetResolution', 'targetFps', 'timelineItems', 'audioTracks', 'textLayers', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'aspectRatio', 'targetResolution', 'targetFps', 'timelineItems', 'overlayItems', 'audioTracks', 'textLayers', 'updatedAt']);
 
         allow delete: if isVerified() && isOwner(userId) && isValidId(projectId) && isValidId(sequenceId);
       }

@@ -6,6 +6,7 @@ import type {
   ColorAdjustments,
   ColorGradePreset,
   MediaClip,
+  OverlayItem,
   ProjectSettings,
   ProjectState,
   TextLayer,
@@ -16,6 +17,7 @@ import {
   computeTimeRulerTicks,
   computeTransitionVisual,
   editAudioTrackInTimeline,
+  editOverlayInTimeline,
   editSubtitleInTimeline,
   getAudioTrackDuckFactor,
   getAudioTrackFadeGain,
@@ -27,6 +29,10 @@ import {
   type SubtitleEditMode,
   type TimelineTrimEdge
 } from '../../core/timelineEngine';
+import {
+  createCardOverlayFromTemplate,
+  type TitleCardTemplatePreset
+} from '../../core/overlayTemplates';
 import { MontagePreviewStage } from './MontagePreviewStage';
 import { MontageTimeline } from './MontageTimeline';
 import { ResourceBrowser, type ResourcePanelTab } from './ResourceBrowser';
@@ -50,6 +56,15 @@ interface MontageViewProps {
   onUpdateAudioTrack: (id: string, updates: Partial<AudioTrackItem>) => void;
   onRemoveAudioTrack: (id: string) => void;
   onSaveTextLayers: (layers: TextLayer[]) => void;
+  onAddOverlayItem: (item: OverlayItem) => void;
+  onUpdateOverlayItem: (id: string, updates: Partial<OverlayItem>) => void;
+  onRemoveOverlayItem: (id: string) => void;
+  onDuplicateOverlayItem: (id: string) => void;
+  onImportOverlayFiles: (
+    files: FileList | File[],
+    mode: 'pip' | 'broll',
+    startTimeSec: number
+  ) => Promise<OverlayItem[]>;
   onSelectColorPreset: (preset: ColorGradePreset) => void;
   onUpdateColorGrade: (updates: Partial<ColorAdjustments>) => void;
   onChangeAspectRatio: (ratio: AspectRatioMode) => void;
@@ -105,6 +120,14 @@ interface SubtitleDragState {
   moved: boolean;
 }
 
+interface OverlayDragState {
+  overlay: OverlayItem;
+  mode: SubtitleEditMode;
+  startX: number;
+  secondsPerPixel: number;
+  moved: boolean;
+}
+
 export function MontageView({
   project,
   onImportFiles,
@@ -120,6 +143,11 @@ export function MontageView({
   onUpdateAudioTrack,
   onRemoveAudioTrack,
   onSaveTextLayers,
+  onAddOverlayItem,
+  onUpdateOverlayItem,
+  onRemoveOverlayItem,
+  onDuplicateOverlayItem,
+  onImportOverlayFiles,
   onSelectColorPreset,
   onUpdateColorGrade,
   onChangeAspectRatio,
@@ -149,6 +177,7 @@ export function MontageView({
   const [mobileSheet, setMobileSheet] = useState<MobileCapCutSheet>(null);
   const [mobileClipBarActive, setMobileClipBarActive] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(sortedItems[0]?.id || null);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(project.settings.previewVolume ?? 0.9);
@@ -173,16 +202,22 @@ export function MontageView({
     layerId: string;
     updates: Pick<TextLayer, 'timelineStart' | 'duration'>;
   } | null>(null);
+  const [overlayPreview, setOverlayPreview] = useState<{
+    overlayId: string;
+    updates: Pick<OverlayItem, 'timelineStart' | 'duration'>;
+  } | null>(null);
 
   const quickImportRef = useRef<HTMLInputElement>(null);
   const playerBoxRef = useRef<HTMLDivElement>(null);
   const videoTrackRef = useRef<HTMLDivElement>(null);
+  const overlayTrackRef = useRef<HTMLDivElement>(null);
   const subtitleTrackRef = useRef<HTMLDivElement>(null);
   const audioTrackLaneRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const trimDragRef = useRef<TrimDragState | null>(null);
   const audioDragRef = useRef<AudioDragState | null>(null);
   const subtitleDragRef = useRef<SubtitleDragState | null>(null);
+  const overlayDragRef = useRef<OverlayDragState | null>(null);
   const audioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const rafRef = useRef<number | null>(null);
   const lastTickRef = useRef<number>(0);
@@ -201,6 +236,12 @@ export function MontageView({
       setSelectedItemId(sortedItems[0].id);
     }
   }, [sortedItems, selectedItemId]);
+
+  useEffect(() => {
+    if (selectedOverlayId && !(project.overlayItems || []).some((ov) => ov.id === selectedOverlayId)) {
+      setSelectedOverlayId(null);
+    }
+  }, [project.overlayItems, selectedOverlayId]);
 
   useEffect(() => {
     if (totalDuration === 0) {
@@ -240,6 +281,30 @@ export function MontageView({
         layer.id === subtitlePreview?.layerId ? { ...layer, ...subtitlePreview.updates } : layer
       ),
     [project.textLayers, subtitlePreview]
+  );
+  const displayOverlays = useMemo(
+    () =>
+      (project.overlayItems || []).map((ov) =>
+        ov.id === overlayPreview?.overlayId ? { ...ov, ...overlayPreview.updates } : ov
+      ),
+    [project.overlayItems, overlayPreview]
+  );
+
+  const selectedOverlay = useMemo(
+    () => displayOverlays.find((ov) => ov.id === selectedOverlayId) || null,
+    [displayOverlays, selectedOverlayId]
+  );
+  const selectedOverlayClip = useMemo(
+    () => (selectedOverlay?.clipId ? clipMap.get(selectedOverlay.clipId) || null : null),
+    [selectedOverlay, clipMap]
+  );
+
+  const activeOverlays = useMemo(
+    () =>
+      displayOverlays.filter(
+        (ov) => currentTime >= ov.timelineStart && currentTime < ov.timelineStart + ov.duration
+      ),
+    [displayOverlays, currentTime]
   );
 
   const snapTargets = useMemo(() => {
@@ -455,12 +520,23 @@ export function MontageView({
       } else if (e.key.toLowerCase() === 'w') {
         e.preventDefault();
         handleTrimEdgeToPlayhead('end');
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selectedItemId) {
-        e.preventDefault();
-        onDuplicateTimelineItem(selectedItemId);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedItemId) {
-        e.preventDefault();
-        onDeleteTimelineItem(selectedItemId);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        if (selectedOverlayId) {
+          e.preventDefault();
+          onDuplicateOverlayItem(selectedOverlayId);
+        } else if (selectedItemId) {
+          e.preventDefault();
+          onDuplicateTimelineItem(selectedItemId);
+        }
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedOverlayId) {
+          e.preventDefault();
+          onRemoveOverlayItem(selectedOverlayId);
+          setSelectedOverlayId(null);
+        } else if (selectedItemId) {
+          e.preventDefault();
+          onDeleteTimelineItem(selectedItemId);
+        }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handleSeek(currentTime - (e.shiftKey ? 1 : 1 / 30));
@@ -471,7 +547,19 @@ export function MontageView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [totalDuration, selectedItemId, currentTime, handleSplitAtPlayhead, handleTrimEdgeToPlayhead, onDuplicateTimelineItem, onDeleteTimelineItem, handleSeek]);
+  }, [
+    totalDuration,
+    selectedItemId,
+    selectedOverlayId,
+    currentTime,
+    handleSplitAtPlayhead,
+    handleTrimEdgeToPlayhead,
+    onDuplicateTimelineItem,
+    onDeleteTimelineItem,
+    onDuplicateOverlayItem,
+    onRemoveOverlayItem,
+    handleSeek
+  ]);
 
   const handleTrackPointerSeek = (clientX: number, rect: DOMRect) => {
     if (displayDuration <= 0 || rect.width <= 0) return;
@@ -650,6 +738,111 @@ export function MontageView({
     );
   };
 
+  // Interactive V2 overlay move & trim handlers
+  const beginOverlayEdit = (
+    event: React.PointerEvent<HTMLDivElement>,
+    overlay: OverlayItem,
+    mode: SubtitleEditMode
+  ) => {
+    event.stopPropagation();
+    const width = overlayTrackRef.current?.getBoundingClientRect().width || 600;
+    overlayDragRef.current = {
+      overlay,
+      mode,
+      startX: event.clientX,
+      secondsPerPixel: displayDuration > 0 ? displayDuration / width : 0.02,
+      moved: false
+    };
+    setSelectedOverlayId(overlay.id);
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const previewOverlayEdit = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = overlayDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    const dx = event.clientX - drag.startX;
+    if (!drag.moved && Math.abs(dx) < 4) return;
+    drag.moved = true;
+    const deltaSec = dx * drag.secondsPerPixel;
+    const maxBounds = Math.max(displayDuration, drag.overlay.timelineStart + drag.overlay.duration);
+    const updates = editOverlayInTimeline(drag.overlay, drag.mode, deltaSec, maxBounds);
+    setOverlayPreview({ overlayId: drag.overlay.id, updates });
+  };
+
+  const finishOverlayEdit = (event: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = overlayDragRef.current;
+    if (!drag) return;
+    event.stopPropagation();
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (commit) {
+      if (drag.moved && overlayPreview && overlayPreview.overlayId === drag.overlay.id) {
+        onUpdateOverlayItem(drag.overlay.id, overlayPreview.updates);
+      } else if (!drag.moved && drag.mode === 'move') {
+        handleSeek(drag.overlay.timelineStart);
+        if (!isDesktop) setMobileClipBarActive(true);
+      }
+    }
+    overlayDragRef.current = null;
+    setOverlayPreview(null);
+  };
+
+  const nudgeOverlay = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    overlay: OverlayItem,
+    mode: SubtitleEditMode
+  ) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const step = event.shiftKey ? 1 : 0.2;
+    const delta = event.key === 'ArrowRight' ? step : -step;
+    const maxBounds = Math.max(displayDuration, overlay.timelineStart + overlay.duration);
+    onUpdateOverlayItem(overlay.id, editOverlayInTimeline(overlay, mode, delta, maxBounds));
+  };
+
+  const handleApplyCardTemplate = useCallback(
+    (preset: TitleCardTemplatePreset, mode: 'intro' | 'outro') => {
+      if (sortedItems.length === 0) {
+        toast.showInfo('Dodaj najpierw ujęcie na oś główną V1.');
+        return;
+      }
+      const targetItem = mode === 'intro' ? sortedItems[0] : sortedItems[sortedItems.length - 1];
+      const existing = mode === 'intro' ? targetItem.titleCard : targetItem.outroCard;
+      const card = createCardOverlayFromTemplate(
+        preset,
+        mode,
+        existing?.text,
+        existing?.subtitle,
+        existing?.duration || 2.5
+      );
+      onUpdateTimelineItem(
+        targetItem.id,
+        mode === 'intro' ? { titleCard: card } : { outroCard: card }
+      );
+      setSelectedItemId(targetItem.id);
+      setSelectedOverlayId(null);
+      if (mode === 'intro') {
+        handleSeek(targetItem.timelineStart + Math.min(0.45, card.duration * 0.25));
+      } else {
+        handleSeek(
+          Math.max(
+            targetItem.timelineStart,
+            targetItem.timelineStart + targetItem.duration - Math.min(card.duration * 0.6, targetItem.duration * 0.4)
+          )
+        );
+      }
+      toast.showSuccess(`Zastosowano planszę ${mode === 'intro' ? 'Intro' : 'Outro'}: „${preset.name}”.`);
+    },
+    [sortedItems, onUpdateTimelineItem, handleSeek, toast]
+  );
+
+  const handleUpdateOverlayPosition = useCallback(
+    (overlayId: string, x: number, y: number) => {
+      onUpdateOverlayItem(overlayId, { x, y });
+    },
+    [onUpdateOverlayItem]
+  );
+
   const handleToggleFullscreen = () => {
     const el = playerBoxRef.current;
     if (!el) return;
@@ -690,6 +883,22 @@ export function MontageView({
         toast.showSuccess(`Dodano „${clip.name}” na oś czasu.`);
       }}
       onImportClick={() => quickImportRef.current?.click()}
+      onAddOverlayItem={(item) => {
+        onAddOverlayItem(item);
+        setSelectedOverlayId(item.id);
+      }}
+      onImportOverlayFiles={async (files, mode) => {
+        const created = await onImportOverlayFiles(files, mode, currentTime);
+        if (created[0]) {
+          setSelectedOverlayId(created[0].id);
+        }
+      }}
+      onApplyCardTemplate={handleApplyCardTemplate}
+      onSelectOverlay={(id) => {
+        setSelectedOverlayId(id);
+        const found = (project.overlayItems || []).find((ov) => ov.id === id);
+        if (found) handleSeek(found.timelineStart);
+      }}
       onSelectColorPreset={onSelectColorPreset}
       onUpdateColorGrade={onUpdateColorGrade}
       onSaveTextLayers={onSaveTextLayers}
@@ -705,6 +914,8 @@ export function MontageView({
     <ClipInspector
       selectedItem={selectedItem}
       selectedClip={selectedClip}
+      selectedOverlay={selectedOverlay}
+      selectedOverlayClip={selectedOverlayClip}
       canMovePrev={selectedIdx > 0}
       canMoveNext={selectedIdx >= 0 && selectedIdx < sortedItems.length - 1}
       onUpdateItem={onUpdateTimelineItem}
@@ -724,6 +935,13 @@ export function MontageView({
         );
         toast.showSuccess(`Ustawiono ${durationSec.toFixed(1)}s dla wszystkich zdjęć.`);
       }}
+      onUpdateOverlay={onUpdateOverlayItem}
+      onDeleteOverlay={(id) => {
+        onRemoveOverlayItem(id);
+        setSelectedOverlayId(null);
+      }}
+      onDuplicateOverlay={onDuplicateOverlayItem}
+      onClearSelectedOverlay={() => setSelectedOverlayId(null)}
     />
   );
 
@@ -732,11 +950,13 @@ export function MontageView({
       project={project}
       clipMap={clipMap}
       displayItems={displayItems}
+      displayOverlays={displayOverlays}
       displayDuration={displayDuration}
       displayCurrentTime={displayCurrentTime}
       displayAudioTracks={displayAudioTracks}
       displaySubtitles={displaySubtitles}
       selectedItemId={selectedItemId}
+      selectedOverlayId={selectedOverlayId}
       timelineZoom={timelineZoom}
       trackMinWidthPx={trackMinWidthPx}
       timeRulerTicks={timeRulerTicks}
@@ -744,6 +964,7 @@ export function MontageView({
       draggedIdx={draggedIdx}
       dragOverIdx={dragOverIdx}
       videoTrackRef={videoTrackRef}
+      overlayTrackRef={overlayTrackRef}
       subtitleTrackRef={subtitleTrackRef}
       audioTrackLaneRef={audioTrackLaneRef}
       aspectMode={project.settings.aspectRatio}
@@ -751,6 +972,7 @@ export function MontageView({
       onZoomChange={setTimelineZoom}
       onSelectItem={(id, seekStart) => {
         setSelectedItemId(id);
+        setSelectedOverlayId(null);
         if (!isDesktop) setMobileClipBarActive(true);
         if (seekStart !== undefined) {
           const clicked = project.timelineItems.find((item) => item.id === id);
@@ -762,13 +984,28 @@ export function MontageView({
           }
         }
       }}
+      onSelectOverlay={(id, seekStart) => {
+        setSelectedOverlayId(id);
+        if (!isDesktop) setMobileClipBarActive(true);
+        if (seekStart !== undefined) handleSeek(seekStart);
+      }}
       onSeekPointer={handleTrackPointerSeek}
       onSetScrubbing={setIsScrubbingRuler}
       onSplitAtPlayhead={handleSplitAtPlayhead}
       onTrimStartToPlayhead={() => handleTrimEdgeToPlayhead('start')}
       onTrimEndToPlayhead={() => handleTrimEdgeToPlayhead('end')}
-      onDuplicateSelected={() => selectedItemId && onDuplicateTimelineItem(selectedItemId)}
-      onDeleteSelected={() => selectedItemId && onDeleteTimelineItem(selectedItemId)}
+      onDuplicateSelected={() => {
+        if (selectedOverlayId) onDuplicateOverlayItem(selectedOverlayId);
+        else if (selectedItemId) onDuplicateTimelineItem(selectedItemId);
+      }}
+      onDeleteSelected={() => {
+        if (selectedOverlayId) {
+          onRemoveOverlayItem(selectedOverlayId);
+          setSelectedOverlayId(null);
+        } else if (selectedItemId) {
+          onDeleteTimelineItem(selectedItemId);
+        }
+      }}
       onImportClick={() => quickImportRef.current?.click()}
       onOpenSmartMontage={onOpenSmartMontage}
       onChangeAspectRatio={onChangeAspectRatio}
@@ -776,6 +1013,7 @@ export function MontageView({
       onOpenNewSequence={() => setIsNewSeqOpen(true)}
       onDuplicateAsReels={onDuplicateSequenceAsReels}
       onDeleteSequence={onDeleteSequence}
+      onOpenOverlaysTab={() => openPanelTab('overlays')}
       onOpenSubtitlesTab={() => openPanelTab('subtitles')}
       onOpenAudioTab={() => openPanelTab('audio')}
       onSetDraggedIdx={setDraggedIdx}
@@ -788,6 +1026,10 @@ export function MontageView({
       onPreviewTrim={previewTimelineTrim}
       onFinishTrim={finishTimelineTrim}
       onNudgeTrim={nudgeTimelineTrim}
+      onBeginOverlay={beginOverlayEdit}
+      onPreviewOverlay={previewOverlayEdit}
+      onFinishOverlay={finishOverlayEdit}
+      onNudgeOverlay={nudgeOverlay}
       onBeginSubtitle={beginSubtitleEdit}
       onPreviewSubtitle={previewSubtitleEdit}
       onFinishSubtitle={finishSubtitleEdit}
@@ -798,6 +1040,7 @@ export function MontageView({
       onNudgeAudio={nudgeAudioTrack}
       onSeekTime={handleSeek}
       isTrimmingItemId={trimDragRef.current?.item.id || null}
+      activeOverlayId={overlayDragRef.current?.overlay.id || overlayPreview?.overlayId || null}
       activeSubtitleId={subtitleDragRef.current?.layer.id || subtitlePreview?.layerId || null}
     />
   );
@@ -820,7 +1063,7 @@ export function MontageView({
         <>
           {/* DESKTOP 3-PANE WORKSPACE */}
           <div className="flex flex-1 min-h-0 gap-2.5 overflow-hidden">
-            <div className="w-[292px] xl:w-[324px] shrink-0 min-h-0">{sharedResourceBrowser}</div>
+            <div className="w-[356px] xl:w-[388px] shrink-0 min-h-0">{sharedResourceBrowser}</div>
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">
               <MontagePreviewStage
                 playerBoxRef={playerBoxRef}
@@ -834,6 +1077,9 @@ export function MontageView({
                 activeSourceUrl={activeSourceUrl}
                 combinedFilterCss={combinedFilterCss}
                 transitionVisual={transitionVisual}
+                activeOverlays={activeOverlays}
+                clipMap={clipMap}
+                selectedOverlayId={selectedOverlayId}
                 activeSubs={activeSubs}
                 activeTitleCard={activeTitleCard}
                 activeOutroCard={activeOutroCard}
@@ -860,6 +1106,8 @@ export function MontageView({
                 onOpenSmartMontage={onOpenSmartMontage}
                 onUpdateItemFraming={onUpdateTimelineItem}
                 onUpdateSubtitlePosition={handleUpdateSubtitlePosition}
+                onUpdateOverlayPosition={handleUpdateOverlayPosition}
+                onSelectOverlay={(id) => setSelectedOverlayId(id)}
               />
             </div>
             <div className="w-[268px] xl:w-[296px] shrink-0 min-h-0">{sharedInspector}</div>
@@ -872,46 +1120,51 @@ export function MontageView({
         /* MOBILE CAPCUT LAYOUT: Live Preview + Always-Visible Timeline + Contextual Bottom Bar & Sheet */
         <div className="flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
           <div className="flex-1 min-h-[195px] flex flex-col">
-            <MontagePreviewStage
-              playerBoxRef={playerBoxRef}
-              videoRef={videoRef}
-              aspectMode={project.settings.aspectRatio}
-              letterbox={project.settings.letterbox}
-              watermarkText={project.settings.watermarkText}
-              vignette={project.settings.colorGrade.vignette}
-              activeItem={activeItem}
-              activeClip={activeClip}
-              activeSourceUrl={activeSourceUrl}
-              combinedFilterCss={combinedFilterCss}
-              transitionVisual={transitionVisual}
-              activeSubs={activeSubs}
-              activeTitleCard={activeTitleCard}
-              activeOutroCard={activeOutroCard}
-              currentTime={currentTime}
-              totalDuration={totalDuration}
-              isPlaying={isPlaying}
-              isFullscreen={isFullscreen}
-              volume={volume}
-              isMuted={isMuted}
-              hasClips={sortedItems.length > 0}
-              onTogglePlay={() => setIsPlaying((p) => !p)}
-              onStop={() => {
-                setIsPlaying(false);
-                handleSeek(0);
-              }}
-              onToggleFullscreen={handleToggleFullscreen}
-              onToggleMute={() => setIsMuted((m) => !m)}
-              onVolumeChange={(v) => {
-                setIsMuted(false);
-                setVolume(v);
-                onUpdatePreviewVolume(v);
-              }}
-              onImportClick={() => quickImportRef.current?.click()}
-              onOpenSmartMontage={onOpenSmartMontage}
-              onUpdateItemFraming={onUpdateTimelineItem}
-              onUpdateSubtitlePosition={handleUpdateSubtitlePosition}
-            />
-          </div>
+              <MontagePreviewStage
+                playerBoxRef={playerBoxRef}
+                videoRef={videoRef}
+                aspectMode={project.settings.aspectRatio}
+                letterbox={project.settings.letterbox}
+                watermarkText={project.settings.watermarkText}
+                vignette={project.settings.colorGrade.vignette}
+                activeItem={activeItem}
+                activeClip={activeClip}
+                activeSourceUrl={activeSourceUrl}
+                combinedFilterCss={combinedFilterCss}
+                transitionVisual={transitionVisual}
+                activeOverlays={activeOverlays}
+                clipMap={clipMap}
+                selectedOverlayId={selectedOverlayId}
+                activeSubs={activeSubs}
+                activeTitleCard={activeTitleCard}
+                activeOutroCard={activeOutroCard}
+                currentTime={currentTime}
+                totalDuration={totalDuration}
+                isPlaying={isPlaying}
+                isFullscreen={isFullscreen}
+                volume={volume}
+                isMuted={isMuted}
+                hasClips={sortedItems.length > 0}
+                onTogglePlay={() => setIsPlaying((p) => !p)}
+                onStop={() => {
+                  setIsPlaying(false);
+                  handleSeek(0);
+                }}
+                onToggleFullscreen={handleToggleFullscreen}
+                onToggleMute={() => setIsMuted((m) => !m)}
+                onVolumeChange={(v) => {
+                  setIsMuted(false);
+                  setVolume(v);
+                  onUpdatePreviewVolume(v);
+                }}
+                onImportClick={() => quickImportRef.current?.click()}
+                onOpenSmartMontage={onOpenSmartMontage}
+                onUpdateItemFraming={onUpdateTimelineItem}
+                onUpdateSubtitlePosition={handleUpdateSubtitlePosition}
+                onUpdateOverlayPosition={handleUpdateOverlayPosition}
+                onSelectOverlay={(id) => setSelectedOverlayId(id)}
+              />
+            </div>
 
           <div className="shrink-0 overflow-y-auto max-h-[42dvh] custom-scrollbar">
             {timelineEl}
@@ -929,8 +1182,9 @@ export function MontageView({
                 <div className="flex items-center gap-2">
                   <span className="w-7 h-1 rounded-full bg-white/20" />
                   <span className="text-xs font-semibold text-white">
-                    {mobileSheet === 'inspector' && 'Ustawienia klipu'}
+                    {mobileSheet === 'inspector' && (selectedOverlay ? 'Ustawienia warstwy V2' : 'Ustawienia klipu')}
                     {mobileSheet === 'media' && 'Media projektu'}
+                    {mobileSheet === 'overlays' && 'Warstwa V2 i plansze'}
                     {mobileSheet === 'subtitles' && 'Napisy i AI'}
                     {mobileSheet === 'audio' && 'Dźwięk i muzyka'}
                     {mobileSheet === 'color' && 'Kolor i filtry'}
@@ -1025,6 +1279,7 @@ export function MontageView({
                   </div>
                 )}
                 {(mobileSheet === 'media' ||
+                  mobileSheet === 'overlays' ||
                   mobileSheet === 'subtitles' ||
                   mobileSheet === 'audio' ||
                   mobileSheet === 'color') &&
@@ -1035,11 +1290,12 @@ export function MontageView({
 
           {/* CapCut-Style Fixed Bottom Contextual Toolbar */}
           <MobileCapCutBar
-            hasSelectedClip={Boolean(mobileClipBarActive && selectedItem)}
+            hasSelectedClip={Boolean(mobileClipBarActive && (selectedItem || selectedOverlay))}
             activeSheet={mobileSheet}
             onDeselectClip={() => {
               setMobileClipBarActive(false);
               setMobileSheet(null);
+              setSelectedOverlayId(null);
             }}
             onOpenSmartMontage={() => {
               setMobileSheet(null);
@@ -1050,15 +1306,29 @@ export function MontageView({
                 setMobileSheet(null);
                 return;
               }
-              if (sheet === 'media' || sheet === 'subtitles' || sheet === 'audio' || sheet === 'color') {
+              if (
+                sheet === 'media' ||
+                sheet === 'overlays' ||
+                sheet === 'subtitles' ||
+                sheet === 'audio' ||
+                sheet === 'color'
+              ) {
                 setResourceTab(sheet);
               }
               setMobileSheet(sheet);
             }}
             onSplitAtPlayhead={handleSplitAtPlayhead}
-            onDuplicateSelected={() => selectedItemId && onDuplicateTimelineItem(selectedItemId)}
+            onDuplicateSelected={() => {
+              if (selectedOverlayId) onDuplicateOverlayItem(selectedOverlayId);
+              else if (selectedItemId) onDuplicateTimelineItem(selectedItemId);
+            }}
             onDeleteSelected={() => {
-              if (selectedItemId) onDeleteTimelineItem(selectedItemId);
+              if (selectedOverlayId) {
+                onRemoveOverlayItem(selectedOverlayId);
+                setSelectedOverlayId(null);
+              } else if (selectedItemId) {
+                onDeleteTimelineItem(selectedItemId);
+              }
               setMobileClipBarActive(false);
               setMobileSheet(null);
             }}

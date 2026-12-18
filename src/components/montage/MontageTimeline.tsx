@@ -13,12 +13,15 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   Blend,
-  Wand2
+  Wand2,
+  Layers,
+  Zap
 } from 'lucide-react';
 import type {
   AspectRatioMode,
   AudioTrackItem,
   MediaClip,
+  OverlayItem,
   ProjectState,
   TextLayer,
   TimelineItem
@@ -34,11 +37,13 @@ interface MontageTimelineProps {
   project: ProjectState;
   clipMap: Map<string, MediaClip>;
   displayItems: TimelineItem[];
+  displayOverlays: OverlayItem[];
   displayDuration: number;
   displayCurrentTime: number;
   displayAudioTracks: AudioTrackItem[];
   displaySubtitles: TextLayer[];
   selectedItemId: string | null;
+  selectedOverlayId: string | null;
   timelineZoom: number;
   trackMinWidthPx: number;
   timeRulerTicks: number[];
@@ -46,12 +51,14 @@ interface MontageTimelineProps {
   draggedIdx: number | null;
   dragOverIdx: number | null;
   videoTrackRef: React.RefObject<HTMLDivElement | null>;
+  overlayTrackRef: React.RefObject<HTMLDivElement | null>;
   subtitleTrackRef: React.RefObject<HTMLDivElement | null>;
   audioTrackLaneRef: React.RefObject<HTMLDivElement | null>;
   aspectMode: AspectRatioMode;
   targetFps: number;
   onZoomChange: (zoom: number) => void;
   onSelectItem: (id: string, seekStart?: number) => void;
+  onSelectOverlay: (id: string, seekStart?: number) => void;
   onSeekPointer: (clientX: number, rect: DOMRect) => void;
   onSetScrubbing: (scrubbing: boolean) => void;
   onSplitAtPlayhead: () => void;
@@ -66,6 +73,7 @@ interface MontageTimelineProps {
   onOpenNewSequence: () => void;
   onDuplicateAsReels: () => void;
   onDeleteSequence: (seqId: string) => void;
+  onOpenOverlaysTab: () => void;
   onOpenSubtitlesTab: () => void;
   onOpenAudioTab: () => void;
   onSetDraggedIdx: (idx: number | null) => void;
@@ -75,6 +83,10 @@ interface MontageTimelineProps {
   onPreviewTrim: (e: React.PointerEvent<HTMLDivElement>) => void;
   onFinishTrim: (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => void;
   onNudgeTrim: (e: React.KeyboardEvent<HTMLDivElement>, item: TimelineItem, clip: MediaClip, edge: TimelineTrimEdge) => void;
+  onBeginOverlay: (e: React.PointerEvent<HTMLDivElement>, overlay: OverlayItem, mode: SubtitleEditMode) => void;
+  onPreviewOverlay: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onFinishOverlay: (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => void;
+  onNudgeOverlay: (e: React.KeyboardEvent<HTMLDivElement>, overlay: OverlayItem, mode: SubtitleEditMode) => void;
   onBeginSubtitle: (e: React.PointerEvent<HTMLDivElement>, layer: TextLayer, mode: SubtitleEditMode) => void;
   onPreviewSubtitle: (e: React.PointerEvent<HTMLDivElement>) => void;
   onFinishSubtitle: (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => void;
@@ -85,6 +97,7 @@ interface MontageTimelineProps {
   onNudgeAudio: (e: React.KeyboardEvent<HTMLDivElement>, track: AudioTrackItem, mode: AudioTrackEditMode) => void;
   onSeekTime: (timeSec: number) => void;
   isTrimmingItemId: string | null;
+  activeOverlayId: string | null;
   activeSubtitleId: string | null;
 }
 
@@ -92,11 +105,13 @@ export function MontageTimeline({
   project,
   clipMap,
   displayItems,
+  displayOverlays,
   displayDuration,
   displayCurrentTime,
   displayAudioTracks,
   displaySubtitles,
   selectedItemId,
+  selectedOverlayId,
   timelineZoom,
   trackMinWidthPx,
   timeRulerTicks,
@@ -104,12 +119,14 @@ export function MontageTimeline({
   draggedIdx,
   dragOverIdx,
   videoTrackRef,
+  overlayTrackRef,
   subtitleTrackRef,
   audioTrackLaneRef,
   aspectMode,
   targetFps,
   onZoomChange,
   onSelectItem,
+  onSelectOverlay,
   onSeekPointer,
   onSetScrubbing,
   onSplitAtPlayhead,
@@ -124,6 +141,7 @@ export function MontageTimeline({
   onOpenNewSequence,
   onDuplicateAsReels,
   onDeleteSequence,
+  onOpenOverlaysTab,
   onOpenSubtitlesTab,
   onOpenAudioTab,
   onSetDraggedIdx,
@@ -133,6 +151,10 @@ export function MontageTimeline({
   onPreviewTrim,
   onFinishTrim,
   onNudgeTrim,
+  onBeginOverlay,
+  onPreviewOverlay,
+  onFinishOverlay,
+  onNudgeOverlay,
   onBeginSubtitle,
   onPreviewSubtitle,
   onFinishSubtitle,
@@ -143,11 +165,38 @@ export function MontageTimeline({
   onNudgeAudio,
   onSeekTime,
   isTrimmingItemId,
+  activeOverlayId,
   activeSubtitleId
 }: MontageTimelineProps) {
   const playheadPct = displayDuration > 0 ? Math.min(100, (displayCurrentTime / displayDuration) * 100) : 0;
   const hasSelected = Boolean(selectedItemId);
+  const hasSelectedAny = Boolean(selectedItemId || selectedOverlayId);
   const canDeleteSeq = project.sequences.length > 1;
+
+  const timelineScaleDuration = Math.max(
+    displayDuration,
+    ...displayOverlays.map((ov) => ov.timelineStart + ov.duration),
+    ...displayAudioTracks.map((tr) => tr.timelineStart + tr.duration),
+    ...displaySubtitles.map((sub) => sub.timelineStart + sub.duration),
+    displayDuration > 0 ? 0 : 10
+  );
+
+  // Assign overlapping V2 overlays to compact non-overlapping horizontal sub-lanes
+  const overlayLanes: OverlayItem[][] = [];
+  const sortedOverlays = [...displayOverlays].sort((a, b) => a.timelineStart - b.timelineStart);
+  for (const ov of sortedOverlays) {
+    let placed = false;
+    for (const lane of overlayLanes) {
+      const last = lane[lane.length - 1];
+      if (last.timelineStart + last.duration <= ov.timelineStart + 0.01) {
+        lane.push(ov);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) overlayLanes.push([ov]);
+  }
+  const overlayLaneCount = Math.max(1, overlayLanes.length);
 
   return (
     <section
@@ -263,8 +312,8 @@ export function MontageTimeline({
             <button
               type="button"
               onClick={onDuplicateSelected}
-              disabled={!hasSelected}
-              title="Duplikuj klip (Ctrl+D)"
+              disabled={!hasSelectedAny}
+              title="Duplikuj zaznaczony element (Ctrl+D)"
               aria-label="Duplikuj klip"
               className="h-8 w-8 flex items-center justify-center rounded-lg bg-[#1D2026] hover:bg-[#262A32] disabled:opacity-35 text-[#F5F7FA] cursor-pointer transition-colors"
             >
@@ -274,8 +323,8 @@ export function MontageTimeline({
             <button
               type="button"
               onClick={onDeleteSelected}
-              disabled={!hasSelected}
-              title="Usuń klip (Delete)"
+              disabled={!hasSelectedAny}
+              title="Usuń zaznaczony element (Delete)"
               aria-label="Usuń klip"
               className="h-8 w-8 flex items-center justify-center rounded-lg bg-[#1D2026] hover:bg-rose-500/20 disabled:opacity-35 text-[#A9B3C1] hover:text-rose-300 cursor-pointer transition-colors"
             >
@@ -339,6 +388,16 @@ export function MontageTimeline({
           className="hidden sm:flex flex-col gap-1.5 w-8 shrink-0 select-none pb-1"
         >
           {displayDuration > 0 && <div className="h-6" />}
+          <div className="flex flex-col gap-1">
+            {Array.from({ length: overlayLaneCount }).map((_, idx) => (
+              <div
+                key={`v2_rail_${idx}`}
+                className="h-8 rounded-md bg-[#0B0C0E] border border-white/[0.06] flex items-center justify-center text-[10px] font-mono font-semibold text-[#2DD4DF]"
+              >
+                {overlayLaneCount > 1 ? `V2.${idx + 1}` : 'V2'}
+              </div>
+            ))}
+          </div>
           <div className="h-[72px] rounded-md bg-[#0B0C0E] border border-white/[0.06] flex items-center justify-center text-[10px] font-mono font-semibold text-[#A9B3C1]">
             V1
           </div>
@@ -355,10 +414,14 @@ export function MontageTimeline({
                 <div
                   key={track.id}
                   className={`h-8 rounded-md bg-[#0B0C0E] border border-white/[0.06] flex items-center justify-center text-[10px] font-mono font-semibold ${
-                    track.trackType === 'voiceover' ? 'text-[#2DD4DF]' : 'text-emerald-300'
+                    track.trackType === 'voiceover'
+                      ? 'text-[#2DD4DF]'
+                      : track.trackType === 'sfx'
+                        ? 'text-violet-300'
+                        : 'text-emerald-300'
                   }`}
                 >
-                  A{idx + 1}
+                  {track.trackType === 'sfx' ? 'SFX' : `A${idx + 1}`}
                 </div>
               ))
             )}
@@ -419,6 +482,135 @@ export function MontageTimeline({
               </div>
             </div>
           )}
+
+          {/* Track V2: PiP, B-roll, Lower-Thirds & Stickers */}
+          <div
+            ref={overlayTrackRef}
+            data-testid="overlay-timeline-track"
+            style={
+              displayItems.length > 0 || displayOverlays.length > 0
+                ? { width: `${timelineZoom}%`, minWidth: `${trackMinWidthPx}px` }
+                : { width: '100%' }
+            }
+            className="space-y-1 relative"
+          >
+            {displayOverlays.length === 0 ? (
+              <div className="h-8 relative rounded-lg bg-[#0B0C0E] border border-white/[0.06] overflow-hidden flex items-center">
+                <button
+                  type="button"
+                  onClick={onOpenOverlaysTab}
+                  className="w-full h-full px-2.5 flex items-center gap-1.5 text-[11px] text-[#A9B3C1] hover:text-white cursor-pointer truncate"
+                >
+                  <Layers className="w-3 h-3 text-[#2DD4DF] shrink-0" />
+                  <span className="truncate">
+                    Warstwa V2 — dodaj PiP, B-roll, napis dolny lub naklejkę
+                  </span>
+                </button>
+              </div>
+            ) : (
+              overlayLanes.map((lane, laneIdx) => (
+                <div
+                  key={`v2_lane_${laneIdx}`}
+                  className="h-8 relative rounded-lg bg-[#0B0C0E] border border-white/[0.06] overflow-hidden"
+                >
+                  {lane.map((ov) => {
+                    const leftPct = (ov.timelineStart / timelineScaleDuration) * 100;
+                    const widthPct = (ov.duration / timelineScaleDuration) * 100;
+                    const isSelectedOv = selectedOverlayId === ov.id || activeOverlayId === ov.id;
+                    const maxStart = Math.max(0, timelineScaleDuration - ov.duration);
+                    const maxDur = Math.max(0.4, timelineScaleDuration - ov.timelineStart);
+
+                    return (
+                      <div
+                        key={ov.id}
+                        style={{ left: `${leftPct}%`, width: `max(${widthPct}%, 72px)` }}
+                        title={`${ov.name} (${formatTimeSimple(ov.timelineStart)} – ${formatTimeSimple(ov.timelineStart + ov.duration)})`}
+                        className={`absolute inset-y-0.5 rounded bg-[#14333C] border transition-colors overflow-hidden ${
+                          isSelectedOv
+                            ? 'border-[#00C2CB] ring-1 ring-[#00C2CB]/70 z-10'
+                            : 'border-[#00C2CB]/40 hover:border-[#2DD4DF]'
+                        }`}
+                      >
+                        <div
+                          role="slider"
+                          tabIndex={0}
+                          aria-label={`Przytnij początek nakładki ${ov.name}`}
+                          aria-valuemin={0}
+                          aria-valuemax={ov.timelineStart + ov.duration - 0.4}
+                          aria-valuenow={ov.timelineStart}
+                          onPointerDown={(event) => onBeginOverlay(event, ov, 'trim-start')}
+                          onPointerMove={onPreviewOverlay}
+                          onPointerUp={(event) => onFinishOverlay(event, true)}
+                          onPointerCancel={(event) => onFinishOverlay(event, false)}
+                          onLostPointerCapture={(event) => {
+                            if (activeOverlayId === ov.id) onFinishOverlay(event, false);
+                          }}
+                          onKeyDown={(event) => onNudgeOverlay(event, ov, 'trim-start')}
+                          onClick={(event) => event.stopPropagation()}
+                          className="absolute inset-y-0 left-0 w-3 z-20 cursor-ew-resize touch-none flex items-center justify-center"
+                        >
+                          <span className="w-0.5 h-3.5 rounded-full bg-[#2DD4DF]/75" />
+                        </div>
+
+                        <div
+                          role="slider"
+                          tabIndex={0}
+                          aria-label={`Przesuń nakładkę ${ov.name}`}
+                          aria-valuemin={0}
+                          aria-valuemax={maxStart}
+                          aria-valuenow={ov.timelineStart}
+                          onPointerDown={(event) => onBeginOverlay(event, ov, 'move')}
+                          onPointerMove={onPreviewOverlay}
+                          onPointerUp={(event) => onFinishOverlay(event, true)}
+                          onPointerCancel={(event) => onFinishOverlay(event, false)}
+                          onLostPointerCapture={(event) => {
+                            if (activeOverlayId === ov.id) onFinishOverlay(event, false);
+                          }}
+                          onKeyDown={(event) => onNudgeOverlay(event, ov, 'move')}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onSelectOverlay(ov.id, ov.timelineStart);
+                          }}
+                          className="absolute inset-y-0 left-3 right-3 flex items-center px-1 cursor-grab active:cursor-grabbing touch-none overflow-hidden"
+                        >
+                          <span className="text-[10px] font-medium text-cyan-100 truncate select-none pointer-events-none">
+                            {ov.name}
+                          </span>
+                        </div>
+
+                        <div
+                          role="slider"
+                          tabIndex={0}
+                          aria-label={`Przytnij koniec nakładki ${ov.name}`}
+                          aria-valuemin={0.4}
+                          aria-valuemax={maxDur}
+                          aria-valuenow={ov.duration}
+                          onPointerDown={(event) => onBeginOverlay(event, ov, 'trim-end')}
+                          onPointerMove={onPreviewOverlay}
+                          onPointerUp={(event) => onFinishOverlay(event, true)}
+                          onPointerCancel={(event) => onFinishOverlay(event, false)}
+                          onLostPointerCapture={(event) => {
+                            if (activeOverlayId === ov.id) onFinishOverlay(event, false);
+                          }}
+                          onKeyDown={(event) => onNudgeOverlay(event, ov, 'trim-end')}
+                          onClick={(event) => event.stopPropagation()}
+                          className="absolute inset-y-0 right-0 w-3 z-20 cursor-ew-resize touch-none flex items-center justify-center"
+                        >
+                          <span className="w-0.5 h-3.5 rounded-full bg-[#2DD4DF]/75" />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+            {displayDuration > 0 && (
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-[#00C2CB] pointer-events-none z-20"
+                style={{ left: `${playheadPct}%` }}
+              />
+            )}
+          </div>
 
           {/* Track V1: Video & Images (Steel Blue semantic lane) */}
           <div
@@ -714,10 +906,11 @@ export function MontageTimeline({
             ) : (
               displayAudioTracks.map((track) => {
                 const sourceDuration = track.sourceDuration || track.duration;
-                const leftPct = displayDuration > 0 ? (track.timelineStart / displayDuration) * 100 : 0;
-                const widthPct = displayDuration > 0 ? (track.duration / displayDuration) * 100 : 100;
-                const maxStart = Math.max(0, displayDuration - track.duration);
+                const leftPct = (track.timelineStart / timelineScaleDuration) * 100;
+                const widthPct = (track.duration / timelineScaleDuration) * 100;
+                const maxStart = Math.max(0, timelineScaleDuration - track.duration);
                 const isVoice = track.trackType === 'voiceover';
+                const isSfx = track.trackType === 'sfx';
 
                 return (
                   <div
@@ -729,7 +922,9 @@ export function MontageTimeline({
                       className={`absolute inset-y-0 rounded-md border ${
                         isVoice
                           ? 'bg-[#163644]/90 border-[#00C2CB]/45 text-cyan-100'
-                          : 'bg-[#1B4332]/90 border-emerald-400/35 text-emerald-100'
+                          : isSfx
+                            ? 'bg-violet-950/90 border-violet-400/50 text-violet-100'
+                            : 'bg-[#1B4332]/90 border-emerald-400/35 text-emerald-100'
                       } ${track.muted ? 'opacity-45' : ''}`}
                     >
                       <div
@@ -749,6 +944,8 @@ export function MontageTimeline({
                       >
                         {isVoice ? (
                           <Mic className="w-3.5 h-3.5 text-[#2DD4DF] shrink-0" />
+                        ) : isSfx ? (
+                          <Zap className="w-3.5 h-3.5 text-violet-300 shrink-0" />
                         ) : (
                           <Music className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
                         )}

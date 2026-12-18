@@ -5,6 +5,7 @@ import type {
   ColorAdjustments,
   ColorGradePreset,
   MediaClip,
+  OverlayItem,
   ProjectSettings,
   ProjectState,
   TextLayer,
@@ -31,6 +32,7 @@ import {
 import { createEmptyProject, isLegacyStarterDraft } from '../core/demoProject';
 import { studioStorage, urlRegistry } from '../core/storage';
 import { collectProjectMediaBlobs } from '../core/projectMediaPersistence';
+import { getOrCreateSfxWavUrl } from '../core/sfxLibrary';
 
 export function useProject() {
   const [project, setProject] = useState<ProjectState>(() => createEmptyProject());
@@ -75,7 +77,9 @@ export function useProject() {
         objectUrl:
           track.objectUrl && urlRegistry.isAlive(track.objectUrl)
             ? track.objectUrl
-            : prev.objectUrl
+            : track.sfxId
+              ? getOrCreateSfxWavUrl(track.sfxId)
+              : prev.objectUrl
       };
       if (!next.objectUrl && next.file) {
         try {
@@ -175,6 +179,12 @@ export function useProject() {
           );
           const restoredAllAudio = await Promise.all(
             allAudioTracks.map(async (track) => {
+              if (track.sfxId) {
+                return {
+                  ...track,
+                  objectUrl: getOrCreateSfxWavUrl(track.sfxId)
+                };
+              }
               const sourceClip = findAudioSourceClip(track, restoredClips);
               if (sourceClip?.objectUrl) {
                 return {
@@ -199,7 +209,11 @@ export function useProject() {
 
           const hydrated: ProjectState = {
             ...migrated,
-            mediaLibrary: syncMediaUsage(restoredClips, migrated.timelineItems),
+            mediaLibrary: syncMediaUsage(
+              restoredClips,
+              migrated.timelineItems,
+              migrated.overlayItems || []
+            ),
             audioTracks: restoredAudio,
             sequences: migrated.sequences.map((sequence) => ({
               ...sequence,
@@ -230,7 +244,11 @@ export function useProject() {
         const rawNext = updater(prev);
         cacheLiveRefs(rawNext);
 
-        const syncedLibrary = syncMediaUsage(rawNext.mediaLibrary, rawNext.timelineItems);
+        const syncedLibrary = syncMediaUsage(
+          rawNext.mediaLibrary,
+          rawNext.timelineItems,
+          rawNext.overlayItems || []
+        );
         const flushedSequences = flushActiveSequence({
           ...rawNext,
           mediaLibrary: syncedLibrary
@@ -594,6 +612,60 @@ export function useProject() {
     [commitState]
   );
 
+  const addOverlayItem = useCallback(
+    (item: OverlayItem) => {
+      commitState((prev) => ({
+        ...prev,
+        overlayItems: [...(prev.overlayItems || []), item]
+      }));
+    },
+    [commitState]
+  );
+
+  const updateOverlayItem = useCallback(
+    (id: string, updates: Partial<OverlayItem>) => {
+      commitState((prev) => ({
+        ...prev,
+        overlayItems: (prev.overlayItems || []).map((ov) =>
+          ov.id === id ? { ...ov, ...updates } : ov
+        )
+      }));
+    },
+    [commitState]
+  );
+
+  const removeOverlayItem = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        overlayItems: (prev.overlayItems || []).filter((ov) => ov.id !== id)
+      }));
+    },
+    [commitState]
+  );
+
+  const duplicateOverlayItem = useCallback(
+    (id: string) => {
+      commitState((prev) => {
+        const list = prev.overlayItems || [];
+        const src = list.find((ov) => ov.id === id);
+        if (!src) return prev;
+        const copy: OverlayItem = {
+          ...src,
+          id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timelineStart: Number((src.timelineStart + 0.5).toFixed(2)),
+          x: Math.min(0.88, Number((src.x + 0.04).toFixed(3))),
+          y: Math.min(0.88, Number((src.y + 0.04).toFixed(3)))
+        };
+        return {
+          ...prev,
+          overlayItems: [...list, copy]
+        };
+      });
+    },
+    [commitState]
+  );
+
   const createSequence = useCallback(
     (name: string, aspectRatio: AspectRatioMode) => {
       commitState((prev) => {
@@ -607,6 +679,7 @@ export function useProject() {
           targetResolution: aspectRatio === '9:16' ? ('vertical_1080p' as const) : ('1080p' as const),
           targetFps: aspectRatio === '9:16' ? (60 as const) : (30 as const),
           timelineItems: [],
+          overlayItems: [],
           audioTracks: [],
           textLayers: [],
           createdAt: now,
@@ -617,6 +690,7 @@ export function useProject() {
           sequences: [...flushed, newSeq],
           activeSequenceId: seqId,
           timelineItems: [],
+          overlayItems: [],
           audioTracks: [],
           textLayers: [],
           settings: {
@@ -649,6 +723,7 @@ export function useProject() {
         sequences: [...flushed, newSeq],
         activeSequenceId: newSeq.id,
         timelineItems: newSeq.timelineItems,
+        overlayItems: newSeq.overlayItems || [],
         audioTracks: newSeq.audioTracks,
         textLayers: newSeq.textLayers,
         settings: {
@@ -693,6 +768,7 @@ export function useProject() {
           sequences: remaining,
           activeSequenceId: nextActive.id,
           timelineItems: nextActive.timelineItems,
+          overlayItems: nextActive.overlayItems || [],
           audioTracks: nextActive.audioTracks,
           textLayers: nextActive.textLayers,
           settings: {
@@ -928,6 +1004,10 @@ export function useProject() {
     updateAudioTrack,
     removeAudioTrack,
     setTextLayers,
+    addOverlayItem,
+    updateOverlayItem,
+    removeOverlayItem,
+    duplicateOverlayItem,
     createSequence,
     switchSequence,
     duplicateSequenceAsReels,
