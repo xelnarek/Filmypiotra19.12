@@ -8,14 +8,24 @@ import { ExportView } from './export/ExportView';
 import { SettingsView } from './settings/SettingsView';
 import { TemplatesModal } from './modals/StudioModals';
 import { GoogleDriveModal } from './modals/GoogleDriveModal';
+import { SmartMontageModal } from './modals/SmartMontageModal';
+import { SaveDestinationModal } from './modals/SaveDestinationModal';
 import { useStudioToast } from './common/ToastContext';
 import { useProject } from '../hooks/useProject';
 import { probeAudioDuration, probeImageMetadata, probeVideoMetadata } from '../core/mediaProber';
-import { studioStorage, urlRegistry } from '../core/storage';
+import {
+  studioStorage,
+  urlRegistry,
+  type LocalProjectRecord,
+  type SaveDestination
+} from '../core/storage';
+import { createEmptyProject } from '../core/demoProject';
 import {
   COLOR_GRADE_PRESETS,
   findMissingProjectAssets,
-  resequenceTimelineItems
+  resequenceTimelineItems,
+  sanitizeProjectForStorage,
+  slugifyFileName
 } from '../core/timelineEngine';
 import {
   DriveApiError,
@@ -40,6 +50,7 @@ import type {
   MediaClip,
   ProjectState,
   ProjectTemplate,
+  TextLayer,
   TimelineItem
 } from '../types/project';
 
@@ -93,6 +104,10 @@ export function StudioApp() {
 
   const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
   const [isGoogleDriveOpen, setIsGoogleDriveOpen] = useState(false);
+  const [isSmartMontageOpen, setIsSmartMontageOpen] = useState(false);
+  const [isSaveDestOpen, setIsSaveDestOpen] = useState(false);
+  const [localProjects, setLocalProjects] = useState<LocalProjectRecord[]>([]);
+  const [saveDestination, setSaveDestination] = useState<SaveDestination>('local');
 
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('off');
@@ -126,6 +141,17 @@ export function StudioApp() {
       () => setDriveToken(null)
     );
   }, []);
+
+  const refreshLocalProjects = useCallback(async () => {
+    const list = await studioStorage.listLocalProjects();
+    setLocalProjects(list);
+    const active = list.find((item) => item.id === latestProjectRef.current.id);
+    if (active) setSaveDestination(active.saveDestination);
+  }, []);
+
+  useEffect(() => {
+    void refreshLocalProjects();
+  }, [refreshLocalProjects, project.id]);
 
   // Debounced automatic cloud sync when signed in
   useEffect(() => {
@@ -577,6 +603,111 @@ export function StudioApp() {
     [commitState, toast]
   );
 
+  const handleChooseSaveDestination = useCallback(
+    async (destination: SaveDestination, options: { name: string; saveAsCopy: boolean }) => {
+      const targetName = options.name.trim() || project.name;
+      let targetProject: ProjectState = { ...latestProjectRef.current, name: targetName };
+
+      if (options.saveAsCopy) {
+        const copyId = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        targetProject = {
+          ...targetProject,
+          id: copyId,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        await replaceEntireProject(targetProject, { allowMissingMedia: true });
+      } else if (targetName !== project.name) {
+        setProjectName(targetName);
+      }
+
+      await studioStorage.saveProjectRecord(sanitizeProjectForStorage(targetProject), destination);
+      setSaveDestination(destination);
+      await refreshLocalProjects();
+
+      if (destination === 'local') {
+        const saved = await saveNow();
+        if (saved) toast.showSuccess(`Zapisano „${targetName}” lokalnie (offline).`);
+        else toast.showError('Nie udało się zapisać projektu w pamięci przeglądarki.');
+      } else if (destination === 'firebase') {
+        if (!cloudUser) {
+          await handleCloudSignIn();
+        } else {
+          await handleForceCloudSync();
+        }
+      } else if (destination === 'drive') {
+        setIsGoogleDriveOpen(true);
+      } else if (destination === 'json') {
+        const clean = sanitizeProjectForStorage(targetProject);
+        const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${slugifyFileName(targetName, 'projekt')}_kapi_studio.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast.showSuccess(`Pobrano kopię „${targetName}” (.json).`);
+      }
+    },
+    [
+      project.name,
+      replaceEntireProject,
+      setProjectName,
+      refreshLocalProjects,
+      saveNow,
+      cloudUser,
+      handleCloudSignIn,
+      handleForceCloudSync,
+      toast
+    ]
+  );
+
+  const handleCreateNewProject = useCallback(async () => {
+    await studioStorage.saveProjectRecord(
+      sanitizeProjectForStorage(latestProjectRef.current),
+      saveDestination
+    );
+    const fresh = createEmptyProject();
+    fresh.id = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    fresh.name = 'Nowy projekt';
+    await replaceEntireProject(fresh, { allowMissingMedia: true });
+    await studioStorage.saveProjectRecord(sanitizeProjectForStorage(fresh), 'local');
+    setSaveDestination('local');
+    await refreshLocalProjects();
+    setActiveTab('montage');
+    toast.showSuccess('Utworzono nowy pusty projekt.');
+  }, [saveDestination, replaceEntireProject, refreshLocalProjects, toast]);
+
+  const handleOpenLocalProject = useCallback(
+    async (projectId: string) => {
+      await studioStorage.saveProjectRecord(
+        sanitizeProjectForStorage(latestProjectRef.current),
+        saveDestination
+      );
+      const loaded = await studioStorage.loadLocalProjectById(projectId);
+      if (!loaded) {
+        toast.showError('Nie znaleziono zapisanego projektu lokalnego.');
+        return;
+      }
+      await replaceEntireProject(loaded, { allowMissingMedia: true });
+      const dest = await studioStorage.getProjectSaveDestination(projectId);
+      setSaveDestination(dest);
+      await refreshLocalProjects();
+      setActiveTab('montage');
+      toast.showSuccess(`Otwarto projekt „${loaded.name}”.`);
+    },
+    [saveDestination, replaceEntireProject, refreshLocalProjects, toast]
+  );
+
+  const handleDeleteLocalProject = useCallback(
+    async (projectId: string) => {
+      await studioStorage.deleteLocalProjectById(projectId);
+      await refreshLocalProjects();
+      toast.showInfo('Usunięto projekt z listy lokalnej.');
+    },
+    [refreshLocalProjects, toast]
+  );
+
   return (
     <>
       <StudioLayout
@@ -600,6 +731,8 @@ export function StudioApp() {
         onRedo={redo}
         onOpenTemplates={() => setIsTemplatesOpen(true)}
         onOpenDrive={() => setIsGoogleDriveOpen(true)}
+        onOpenSaveDestination={() => setIsSaveDestOpen(true)}
+        hideMobileBottomNav={activeTab === 'montage'}
       >
         <input
           ref={relinkFilesInputRef}
@@ -703,6 +836,8 @@ export function StudioApp() {
             }}
             onUpdatePreviewVolume={(previewVolume) => updateSettings({ previewVolume })}
             onUpdateSettings={updateSettings}
+            onOpenSmartMontage={() => setIsSmartMontageOpen(true)}
+            onOpenExport={() => setActiveTab('export')}
           />
         )}
 
@@ -756,6 +891,12 @@ export function StudioApp() {
             onUpdateSettings={updateSettings}
             onImportProjectJson={replaceEntireProject}
             onResetProject={resetProject}
+            localProjects={localProjects}
+            currentSaveDestination={saveDestination}
+            onOpenSaveDestination={() => setIsSaveDestOpen(true)}
+            onOpenLocalProject={handleOpenLocalProject}
+            onDeleteLocalProject={handleDeleteLocalProject}
+            onCreateNewProject={handleCreateNewProject}
           />
         )}
       </StudioLayout>
@@ -776,6 +917,36 @@ export function StudioApp() {
         }}
         onImportMediaFiles={handleImportToTimeline}
         onProjectSavedToDrive={linkDriveBackupMetadata}
+      />
+
+      <SmartMontageModal
+        isOpen={isSmartMontageOpen}
+        onClose={() => setIsSmartMontageOpen(false)}
+        project={project}
+        onImportFiles={handleImportToLibrary}
+        onApplyPlanProject={(nextProject: ProjectState, generatedSubtitles?: TextLayer[]) => {
+          commitState(() => ({
+            ...nextProject,
+            ...(generatedSubtitles && generatedSubtitles.length > 0
+              ? { textLayers: generatedSubtitles }
+              : {})
+          }));
+          toast.showSuccess(
+            generatedSubtitles && generatedSubtitles.length > 0
+              ? `Zastosowano montaż AI i dodano ${generatedSubtitles.length} napisów.`
+              : 'Zastosowano inteligentny montaż AI na osi czasu.'
+          );
+          setActiveTab('montage');
+        }}
+      />
+
+      <SaveDestinationModal
+        isOpen={isSaveDestOpen}
+        onClose={() => setIsSaveDestOpen(false)}
+        projectName={project.name}
+        currentDestination={saveDestination}
+        cloudUserEmail={cloudUser?.email ?? null}
+        onChooseDestination={handleChooseSaveDestination}
       />
     </>
   );

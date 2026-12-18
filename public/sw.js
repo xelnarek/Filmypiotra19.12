@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kapi-studio-shell-v5';
+const CACHE_NAME = 'kapi-studio-shell-v6';
 const APP_BASE = new URL('./', self.location.href);
 const APP_URL = APP_BASE.toString();
 const CORE_URLS = [

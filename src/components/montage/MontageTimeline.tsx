@@ -12,7 +12,8 @@ import {
   Smartphone,
   ArrowLeftToLine,
   ArrowRightToLine,
-  Blend
+  Blend,
+  Wand2
 } from 'lucide-react';
 import type {
   AspectRatioMode,
@@ -59,6 +60,7 @@ interface MontageTimelineProps {
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
   onImportClick: () => void;
+  onOpenSmartMontage?: () => void;
   onChangeAspectRatio: (ratio: AspectRatioMode) => void;
   onSwitchSequence: (seqId: string) => void;
   onOpenNewSequence: () => void;
@@ -116,6 +118,7 @@ export function MontageTimeline({
   onDuplicateSelected,
   onDeleteSelected,
   onImportClick,
+  onOpenSmartMontage,
   onChangeAspectRatio,
   onSwitchSequence,
   onOpenNewSequence,
@@ -281,6 +284,18 @@ export function MontageTimeline({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {onOpenSmartMontage && (
+              <button
+                type="button"
+                onClick={onOpenSmartMontage}
+                title="Inteligentny Montażysta AI"
+                className="h-8 px-2.5 rounded-lg bg-[#1D2026] hover:bg-[#262A32] border border-[#00C2CB]/35 text-[#2DD4DF] text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Auto AI</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onImportClick}

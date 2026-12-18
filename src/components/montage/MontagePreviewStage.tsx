@@ -8,7 +8,8 @@ import {
   Volume2,
   VolumeX,
   Film,
-  RotateCcw
+  RotateCcw,
+  Wand2
 } from 'lucide-react';
 import type {
   AspectRatioMode,
@@ -52,7 +53,9 @@ interface MontagePreviewStageProps {
   onToggleMute: () => void;
   onVolumeChange: (val: number) => void;
   onImportClick: () => void;
+  onOpenSmartMontage?: () => void;
   onUpdateItemFraming?: (itemId: string, updates: Partial<Pick<TimelineItem, 'panX' | 'panY'>>) => void;
+  onUpdateSubtitlePosition?: (subId: string, positionY: number) => void;
 }
 
 const ASPECT_RATIO_NUMERIC: Record<AspectRatioMode, number> = {
@@ -103,10 +106,27 @@ export function MontagePreviewStage({
   onToggleMute,
   onVolumeChange,
   onImportClick,
-  onUpdateItemFraming
+  onOpenSmartMontage,
+  onUpdateItemFraming,
+  onUpdateSubtitlePosition
 }: MontagePreviewStageProps) {
   const [panDrag, setPanDrag] = useState<PanDragState | null>(null);
   const panDragRef = useRef<PanDragState | null>(null);
+  const [subDrag, setSubDrag] = useState<{
+    subId: string;
+    startY: number;
+    basePosY: number;
+    frameHeight: number;
+    posY: number;
+  } | null>(null);
+  const subDragRef = useRef<{
+    subId: string;
+    startY: number;
+    basePosY: number;
+    frameHeight: number;
+    posY: number;
+  } | null>(null);
+  const frameBoxRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
 
@@ -241,12 +261,8 @@ export function MontagePreviewStage({
         className="flex-1 min-h-0 relative flex items-center justify-center bg-[#07080A] p-2.5 sm:p-3 overflow-hidden"
       >
         {!hasClips ? (
-          <button
-            type="button"
-            onClick={onImportClick}
-            className="group w-full max-w-md rounded-2xl border border-dashed border-white/[0.16] hover:border-[#00C2CB]/70 bg-[#14161A]/75 hover:bg-[#14161A] px-5 py-5 sm:px-6 sm:py-10 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-4 transition-colors cursor-pointer"
-          >
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#00C2CB]/12 border border-[#00C2CB]/25 flex items-center justify-center group-hover:scale-105 transition-transform">
+          <div className="w-full max-w-md rounded-2xl border border-dashed border-white/[0.16] bg-[#14161A]/75 px-5 py-5 sm:px-6 sm:py-9 flex flex-col items-center justify-center text-center gap-2.5 sm:gap-4">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#00C2CB]/12 border border-[#00C2CB]/25 flex items-center justify-center">
               <Film className="w-5 h-5 sm:w-6 sm:h-6 text-[#00C2CB]" />
             </div>
             <div className="space-y-1">
@@ -254,18 +270,35 @@ export function MontagePreviewStage({
                 Dodaj wideo lub zdjęcia
               </p>
               <p className="text-xs text-[#A9B3C1] leading-snug sm:leading-relaxed max-w-xs">
-                Wybierz pliki z urządzenia lub upuść je tutaj.
+                Importuj pliki na oś czasu albo uruchom inteligentnego montażystę AI.
               </p>
             </div>
-            <span className="inline-flex items-center justify-center px-5 h-9 sm:h-10 rounded-xl bg-[#00C2CB] group-hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold transition-colors">
-              Importuj media
-            </span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={onImportClick}
+                className="inline-flex items-center justify-center px-5 h-9 sm:h-10 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold transition-colors cursor-pointer"
+              >
+                Importuj media
+              </button>
+              {onOpenSmartMontage && (
+                <button
+                  type="button"
+                  onClick={onOpenSmartMontage}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 h-9 sm:h-10 rounded-xl bg-[#1D2026] hover:bg-[#262A32] border border-white/[0.1] text-[#F5F7FA] text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-[#00C2CB]" />
+                  <span>Auto-Montaż AI</span>
+                </button>
+              )}
+            </div>
             <p className="text-[11px] font-mono text-[#7B8696]">
               MP4 · MOV · WebM · JPG · PNG · MP3
             </p>
-          </button>
+          </div>
         ) : (
           <div
+            ref={frameBoxRef}
             onPointerDown={handleStagePointerDown}
             onPointerMove={handleStagePointerMove}
             onPointerUp={(e) => finishStagePointerDrag(e, true)}
@@ -403,17 +436,77 @@ export function MontagePreviewStage({
               </div>
             )}
 
-            {/* Subtitles */}
+            {/* Subtitles (directly draggable vertically on preview) */}
+            {subDrag && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 top-1/2 h-px bg-[#00C2CB]/45 z-35 pointer-events-none"
+              />
+            )}
             {activeSubs.map((sub) => {
               const lines = wrapSubtitleLines(sub.text, aspectMode === '9:16' ? 24 : 40);
+              const livePosY = subDrag && subDrag.subId === sub.id ? subDrag.posY : sub.positionY;
+              const canDragSub = Boolean(onUpdateSubtitlePosition);
               return (
                 <div
                   key={sub.id}
-                  style={{ top: `${sub.positionY * 100}%` }}
+                  style={{ top: `${livePosY * 100}%` }}
                   className="absolute inset-x-4 -translate-y-1/2 z-40 flex justify-center pointer-events-none"
                 >
                   <div
-                    className={`px-3 py-1.5 rounded-md text-center max-w-[92%] leading-snug font-semibold ${
+                    role={canDragSub ? 'slider' : undefined}
+                    aria-label={canDragSub ? `Przeciągnij napis w pionie: ${sub.text}` : undefined}
+                    aria-valuemin={canDragSub ? 10 : undefined}
+                    aria-valuemax={canDragSub ? 92 : undefined}
+                    aria-valuenow={canDragSub ? Math.round(livePosY * 100) : undefined}
+                    onPointerDown={(e) => {
+                      if (!canDragSub) return;
+                      e.stopPropagation();
+                      const h = frameBoxRef.current?.getBoundingClientRect().height || 300;
+                      const initial = {
+                        subId: sub.id,
+                        startY: e.clientY,
+                        basePosY: sub.positionY,
+                        frameHeight: h,
+                        posY: sub.positionY
+                      };
+                      subDragRef.current = initial;
+                      setSubDrag(initial);
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                    }}
+                    onPointerMove={(e) => {
+                      const d = subDragRef.current;
+                      if (!d || d.subId !== sub.id) return;
+                      e.stopPropagation();
+                      const dy = (e.clientY - d.startY) / Math.max(80, d.frameHeight);
+                      const nextPos = Math.max(0.1, Math.min(0.92, Math.round((d.basePosY + dy) * 1000) / 1000));
+                      const updated = { ...d, posY: nextPos };
+                      subDragRef.current = updated;
+                      setSubDrag(updated);
+                    }}
+                    onPointerUp={(e) => {
+                      const d = subDragRef.current;
+                      if (!d || d.subId !== sub.id) return;
+                      e.stopPropagation();
+                      e.currentTarget.releasePointerCapture?.(e.pointerId);
+                      onUpdateSubtitlePosition?.(sub.id, d.posY);
+                      subDragRef.current = null;
+                      setSubDrag(null);
+                    }}
+                    onPointerCancel={(e) => {
+                      const d = subDragRef.current;
+                      if (!d || d.subId !== sub.id) return;
+                      e.stopPropagation();
+                      e.currentTarget.releasePointerCapture?.(e.pointerId);
+                      subDragRef.current = null;
+                      setSubDrag(null);
+                    }}
+                    title={canDragSub ? 'Przeciągnij w górę lub w dół, aby ustawić wysokość napisu' : undefined}
+                    className={`px-3 py-1.5 rounded-md text-center max-w-[92%] leading-snug font-semibold select-none ${
+                      canDragSub ? 'pointer-events-auto cursor-ns-resize touch-none' : ''
+                    } ${
+                      subDrag?.subId === sub.id ? 'ring-2 ring-[#00C2CB]' : ''
+                    } ${
                       sub.style === 'minimal'
                         ? 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
                         : sub.style === 'karaoke'

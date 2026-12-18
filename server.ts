@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { normalizeSegments } from './src/core/transcription.ts';
+import { sanitizeSmartMontagePlan, type SmartMontageClipInput } from './src/core/smartMontage.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,7 +108,9 @@ async function createServer() {
   app.get('/api/capabilities', (_req, res) => {
     res.json({
       aiSubtitles: Boolean(process.env.GEMINI_API_KEY),
+      smartMontage: Boolean(process.env.GEMINI_API_KEY),
       transcriptionModel: 'gemini-3.5-transcribe',
+      smartMontageModel: 'gemini-helium',
       cloudSync: true
     });
   });
@@ -227,6 +230,263 @@ async function createServer() {
       const message = getErrorMessage(
         err,
         'Nie udało się rozpoznać mowy w języku polskim. Spróbuj ponownie.'
+      );
+      if (status === 403 || status === 400) {
+        res.status(status).json({
+          error:
+            'Klucz Gemini API jest nieprawidłowy lub nieaktywny. Sprawdź konfigurację w Settings > Secrets.'
+        });
+        return;
+      }
+      if (status === 429) {
+        res.status(429).json({
+          error: 'Przekroczono limit zapytań Gemini API. Odczekaj chwilę i spróbuj ponownie.'
+        });
+        return;
+      }
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    }
+  });
+
+  app.post('/api/smart-montage', async (req, res) => {
+    try {
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(500).json({
+          error:
+            'Brak skonfigurowanego klucza GEMINI_API_KEY na serwerze. Dodaj klucz w Settings > Secrets.'
+        });
+        return;
+      }
+
+      const body = req.body as {
+        clips?: SmartMontageClipInput[];
+        prompt?: string;
+        pacing?: string;
+        targetAspectRatio?: string;
+        targetDurationSec?: number;
+        introText?: string;
+        outroText?: string;
+        includeCards?: boolean;
+        includeTransitions?: boolean;
+        includeColor?: boolean;
+        subtitleStyle?: string;
+        hasMusicTrack?: boolean;
+        feedback?: string;
+      };
+
+      const rawClips = Array.isArray(body?.clips) ? body.clips.slice(0, 16) : [];
+      const validClips = rawClips.filter(
+        (c) =>
+          c &&
+          typeof c.id === 'string' &&
+          c.id.length > 0 &&
+          (c.type === 'video' || c.type === 'image') &&
+          Number.isFinite(c.duration)
+      );
+
+      if (validClips.length === 0) {
+        res.status(400).json({
+          error: 'Wybierz co najmniej jedno wideo lub zdjęcie do automatycznego montażu.'
+        });
+        return;
+      }
+
+      const fallbackAspect =
+        body.targetAspectRatio === '9:16' ||
+        body.targetAspectRatio === '1:1' ||
+        body.targetAspectRatio === '4:3'
+          ? body.targetAspectRatio
+          : '16:9';
+
+      const contentBlocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; mime_type: string; data: string }
+      > = [];
+
+      const clipDescriptions = validClips.map((clip, idx) => {
+        const frames = Array.isArray(clip.frames) ? clip.frames.slice(0, 3) : [];
+        return (
+          `${idx + 1}. clipId="${clip.id}" | nazwa="${clip.name}" | typ=${clip.type} | ` +
+          `długość=${Number(clip.duration).toFixed(2)}s | orientacja=${clip.orientation} ` +
+          `(${clip.width}x${clip.height}) | audio=${clip.hasAudio ? 'tak' : 'nie'} | klatki=${frames.length}`
+        );
+      });
+
+      const instructions = [
+        'Lista dostępnych klipów:',
+        ...clipDescriptions,
+        '',
+        `Docelowe proporcje: ${fallbackAspect}`,
+        `Preferowane tempo: ${body.pacing || 'balanced'}`,
+        body.targetDurationSec ? `Docelowa długość filmu: ok. ${Math.round(body.targetDurationSec)} s` : '',
+        body.hasMusicTrack ? 'W projekcie jest dodana ścieżka muzyczna.' : '',
+        body.introText?.trim() ? `Tekst karty początkowej od użytkownika: "${body.introText.trim()}"` : '',
+        body.outroText?.trim() ? `Tekst karty końcowej od użytkownika: "${body.outroText.trim()}"` : '',
+        body.includeCards === false ? 'Nie dodawaj kart początkowych ani końcowych.' : 'Karty początkowe/końcowe dodaj tylko gdy użytkownik o nie poprosił lub gdy wyraźnie wzmacniają montaż (krótkie, neutralne, bez słów weselnych/tematycznych nieobecnych w opisie).',
+        body.includeTransitions === false ? 'Ustaw transitionIn="cut" dla wszystkich klipów.' : 'Dobierz estetyczne przejścia między ujęciami (pierwszy klip zawsze "cut").',
+        body.includeColor === false ? 'Ustaw colorPreset="none" i letterbox="none".' : 'Dobierz spójny colorPreset i letterbox do nastroju opisu i obrazów.',
+        body.subtitleStyle ? `Preferowany styl napisów: ${body.subtitleStyle}` : '',
+        body.prompt?.trim() ? `Opis i wytyczne użytkownika: ${body.prompt.trim()}` : 'Brak dodatkowego opisu — ułóż spójny, atrakcyjny, uniwersalny montaż na podstawie klatek.',
+        body.feedback?.trim() ? `Poprawka użytkownika do poprzedniej wersji: ${body.feedback.trim()}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      contentBlocks.push({ type: 'text', text: instructions });
+
+      // Attach lightweight JPEG keyframes (max ~24 images total across clips)
+      let attached = 0;
+      for (const clip of validClips) {
+        const frames = Array.isArray(clip.frames) ? clip.frames.slice(0, 2) : [];
+        for (const frame of frames) {
+          if (attached >= 20) break;
+          if (
+            frame &&
+            typeof frame.dataBase64 === 'string' &&
+            frame.dataBase64.length > 32 &&
+            frame.dataBase64.length < 1_500_000
+          ) {
+            contentBlocks.push({
+              type: 'text',
+              text: `Klatka z klipu clipId="${clip.id}" (${frame.label || 'podgląd'}):`
+            });
+            contentBlocks.push({
+              type: 'image',
+              mime_type:
+                typeof frame.mimeType === 'string' && frame.mimeType.startsWith('image/')
+                  ? frame.mimeType
+                  : 'image/jpeg',
+              data: frame.dataBase64
+            });
+            attached++;
+          }
+        }
+      }
+
+      const ai = getAiClient();
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction:
+            'Jesteś doświadczonym montażystą wideo w aplikacji Kapi-Studio. Analizujesz przekazane klatki i metadane klipów oraz opis użytkownika, aby ułożyć gotowy, spójny plan montażu w formacie JSON. Używaj wyłącznie przekazanych wartości clipId. Nie wymyślaj nazw ani motywów, których nie ma w opisie lub klatkach. Pierwszy klip musi mieć transitionIn="cut". Pisz krótkie podsumowanie (summary) i uzasadnienia (reason) po polsku. Pamiętaj: dla zdjęć speed=1 i ustaw sensowny kenBurns (zoom_in, zoom_out, pan_left, pan_right).',
+          input: contentBlocks,
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                summary: { type: 'string', description: 'Krótkie polskie podsumowanie planu montażu.' },
+                aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3'] },
+                fitMode: { type: 'string', enum: ['fit', 'fill', 'blur'] },
+                letterbox: { type: 'string', enum: ['none', '1.85:1', '2.39:1'] },
+                colorPreset: {
+                  type: 'string',
+                  enum: [
+                    'none',
+                    'cinematic_warm',
+                    'teal_orange',
+                    'beauty_glow',
+                    'nordic_frost',
+                    'vintage_35mm',
+                    'moody_noir',
+                    'vibrant_pop'
+                  ]
+                },
+                subtitleStyle: { type: 'string', enum: ['standard', 'cinematic', 'karaoke', 'minimal'] },
+                introCard: {
+                  type: 'object',
+                  properties: {
+                    enabled: { type: 'boolean' },
+                    text: { type: 'string' },
+                    subtitle: { type: 'string' },
+                    duration: { type: 'number' },
+                    animation: {
+                      type: 'string',
+                      enum: ['none', 'fade_in', 'slide_up', 'typewriter', 'pop_scale', 'zoom_fade']
+                    }
+                  },
+                  required: ['enabled', 'text', 'duration', 'animation']
+                },
+                outroCard: {
+                  type: 'object',
+                  properties: {
+                    enabled: { type: 'boolean' },
+                    text: { type: 'string' },
+                    subtitle: { type: 'string' },
+                    duration: { type: 'number' },
+                    animation: {
+                      type: 'string',
+                      enum: ['none', 'fade_in', 'slide_up', 'typewriter', 'pop_scale', 'zoom_fade']
+                    }
+                  },
+                  required: ['enabled', 'text', 'duration', 'animation']
+                },
+                clips: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      clipId: { type: 'string' },
+                      sourceStart: { type: 'number' },
+                      sourceEnd: { type: 'number' },
+                      speed: { type: 'number' },
+                      transitionIn: {
+                        type: 'string',
+                        enum: ['cut', 'fade', 'dissolve', 'dip_black', 'dip_white', 'light_leak']
+                      },
+                      transitionDuration: { type: 'number' },
+                      kenBurns: {
+                        type: 'string',
+                        enum: ['none', 'zoom_in', 'zoom_out', 'pan_left', 'pan_right']
+                      },
+                      reason: { type: 'string' }
+                    },
+                    required: ['clipId', 'sourceStart', 'sourceEnd', 'speed', 'transitionIn', 'transitionDuration', 'kenBurns']
+                  }
+                }
+              },
+              required: [
+                'summary',
+                'aspectRatio',
+                'fitMode',
+                'letterbox',
+                'colorPreset',
+                'subtitleStyle',
+                'introCard',
+                'outroCard',
+                'clips'
+              ]
+            }
+          },
+          store: false
+        })
+      );
+
+      const rawText = interaction.output_text?.trim() || '';
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        const match = rawText.match(/\{[\s\S]*\}/);
+        if (match) parsed = JSON.parse(match[0]);
+      }
+
+      if (!parsed || typeof parsed !== 'object') {
+        res.status(502).json({
+          error: 'Model AI zwrócił nieprawidłową odpowiedź montażu. Spróbuj ponownie.'
+        });
+        return;
+      }
+
+      const plan = sanitizeSmartMontagePlan(parsed, validClips, fallbackAspect);
+      res.json({ plan });
+    } catch (err: unknown) {
+      const status = getErrorStatus(err) || 500;
+      const message = getErrorMessage(
+        err,
+        'Nie udało się wygenerować planu montażu AI. Spróbuj ponownie.'
       );
       if (status === 403 || status === 400) {
         res.status(status).json({

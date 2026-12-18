@@ -3,9 +3,13 @@ import type { User } from 'firebase/auth';
 import {
   Cloud,
   Download,
+  FolderOpen,
+  HardDrive,
   Loader2,
   LogOut,
+  Plus,
   RefreshCw,
+  Save,
   Trash2,
   Upload
 } from 'lucide-react';
@@ -27,7 +31,9 @@ import { useStudioToast } from '../common/ToastContext';
 import {
   getBrowserStorageInfo,
   requestPersistentStorage,
-  type BrowserStorageInfo
+  type BrowserStorageInfo,
+  type LocalProjectRecord,
+  type SaveDestination
 } from '../../core/storage';
 import { listCloudProjects } from '../../lib/cloudSync';
 
@@ -56,7 +62,20 @@ interface SettingsViewProps {
   onUpdateSettings: (updates: Partial<ProjectSettings>) => void;
   onImportProjectJson: (project: ProjectState) => Promise<void>;
   onResetProject: (mode: 'empty' | 'demo') => Promise<void>;
+  localProjects?: LocalProjectRecord[];
+  currentSaveDestination?: SaveDestination;
+  onOpenSaveDestination?: () => void;
+  onOpenLocalProject?: (projectId: string) => Promise<void>;
+  onDeleteLocalProject?: (projectId: string) => Promise<void>;
+  onCreateNewProject?: () => Promise<void>;
 }
+
+const SAVE_DESTINATION_LABELS: Record<SaveDestination, string> = {
+  local: 'Lokalnie (offline)',
+  firebase: 'Chmura Firebase',
+  drive: 'Dysk Google',
+  json: 'Plik JSON'
+};
 
 export function SettingsView({
   project,
@@ -69,7 +88,13 @@ export function SettingsView({
   onDeleteCloudProject,
   onUpdateSettings,
   onImportProjectJson,
-  onResetProject
+  onResetProject,
+  localProjects = [],
+  currentSaveDestination = 'local',
+  onOpenSaveDestination,
+  onOpenLocalProject,
+  onDeleteLocalProject,
+  onCreateNewProject
 }: SettingsViewProps) {
   const toast = useStudioToast();
   const jsonInputRef = useRef<HTMLInputElement>(null);
@@ -187,6 +212,93 @@ export function SettingsView({
             Format i FPS zmienisz bezpośrednio na osi czasu oraz w eksporcie.
           </p>
         </div>
+
+        {/* Multi-Project Hub with Save Destination Picker */}
+        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <FolderOpen className="w-5 h-5 text-[#00C2CB] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold text-white">Moje projekty</h2>
+                <p className="text-xs text-[#A9B3C1] truncate">
+                  Bieżący zapis: {SAVE_DESTINATION_LABELS[currentSaveDestination]}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onOpenSaveDestination && (
+                <button
+                  type="button"
+                  onClick={onOpenSaveDestination}
+                  className="px-3.5 min-h-[40px] rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Gdzie zapisać?</span>
+                </button>
+              )}
+              {onCreateNewProject && (
+                <button
+                  type="button"
+                  onClick={() => void onCreateNewProject()}
+                  className="px-3 min-h-[40px] rounded-xl bg-[#1D2026] hover:bg-[#262A32] text-xs font-medium text-[#F5F7FA] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#00C2CB]" />
+                  <span>Nowy projekt</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {localProjects.length > 0 && (
+            <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
+              {localProjects.map((item) => {
+                const isCurrent = item.id === project.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-white truncate flex items-center gap-1.5">
+                        <HardDrive className="w-3.5 h-3.5 text-[#00C2CB] shrink-0" />
+                        <span className="truncate">{item.name}</span>
+                        {isCurrent && (
+                          <span className="font-normal text-[#2DD4DF] shrink-0">· Aktywny</span>
+                        )}
+                      </p>
+                      <p className="text-[#A9B3C1] font-mono tabular-nums mt-0.5">
+                        {item.aspectRatio} · {item.clipCount} plików · {formatTimeSimple(item.totalDurationSec)} ·{' '}
+                        {SAVE_DESTINATION_LABELS[item.saveDestination]} · {formatDateShort(item.updatedAt)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!isCurrent && onOpenLocalProject && (
+                        <button
+                          type="button"
+                          onClick={() => void onOpenLocalProject(item.id)}
+                          className="px-3 min-h-[36px] rounded-lg bg-[#1D2026] hover:bg-[#00C2CB] hover:text-[#071618] text-[#F5F7FA] font-semibold cursor-pointer"
+                        >
+                          Otwórz
+                        </button>
+                      )}
+                      {!isCurrent && onDeleteLocalProject && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteLocalProject(item.id)}
+                          aria-label={`Usuń lokalny projekt ${item.name}`}
+                          className="w-9 h-9 flex items-center justify-center rounded-lg text-[#A9B3C1] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* Firebase Cloud Sync Section */}
         <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Sliders, Layers, Film, Type, Mic, Palette, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import type {
   AspectRatioMode,
   AudioTrackItem,
@@ -31,6 +31,7 @@ import { MontagePreviewStage } from './MontagePreviewStage';
 import { MontageTimeline } from './MontageTimeline';
 import { ResourceBrowser, type ResourcePanelTab } from './ResourceBrowser';
 import { ClipInspector } from './ClipInspector';
+import { MobileCapCutBar, type MobileCapCutSheet } from './MobileCapCutBar';
 import { useStudioToast } from '../common/ToastContext';
 
 interface MontageViewProps {
@@ -58,6 +59,8 @@ interface MontageViewProps {
   onDeleteSequence: (sequenceId: string) => boolean;
   onUpdatePreviewVolume: (volume: number) => void;
   onUpdateSettings: (updates: Partial<ProjectSettings>) => void;
+  onOpenSmartMontage?: () => void;
+  onOpenExport?: () => void;
 }
 
 function useIsDesktop(): boolean {
@@ -78,8 +81,6 @@ function useIsDesktop(): boolean {
 
   return isDesktop;
 }
-
-type MobileDockTab = 'timeline' | 'inspector' | 'media' | 'subtitles' | 'audio' | 'color';
 
 interface TrimDragState {
   item: TimelineItem;
@@ -127,7 +128,9 @@ export function MontageView({
   onDuplicateSequenceAsReels,
   onDeleteSequence,
   onUpdatePreviewVolume,
-  onUpdateSettings
+  onUpdateSettings,
+  onOpenSmartMontage,
+  onOpenExport
 }: MontageViewProps) {
   const toast = useStudioToast();
   const isDesktop = useIsDesktop();
@@ -143,7 +146,8 @@ export function MontageView({
   const totalDuration = useMemo(() => getTotalTimelineDuration(sortedItems), [sortedItems]);
 
   const [resourceTab, setResourceTab] = useState<ResourcePanelTab>('media');
-  const [mobileDockTab, setMobileDockTab] = useState<MobileDockTab>('timeline');
+  const [mobileSheet, setMobileSheet] = useState<MobileCapCutSheet>(null);
+  const [mobileClipBarActive, setMobileClipBarActive] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(sortedItems[0]?.id || null);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -656,9 +660,20 @@ export function MontageView({
     }
   };
 
+  const handleUpdateSubtitlePosition = useCallback(
+    (subId: string, positionY: number) => {
+      onSaveTextLayers(
+        project.textLayers.map((layer) =>
+          layer.id === subId ? { ...layer, positionY } : layer
+        )
+      );
+    },
+    [project.textLayers, onSaveTextLayers]
+  );
+
   const openPanelTab = (tab: ResourcePanelTab) => {
     setResourceTab(tab);
-    setMobileDockTab(tab);
+    if (!isDesktop) setMobileSheet(tab);
   };
 
   const sharedResourceBrowser = (
@@ -736,6 +751,7 @@ export function MontageView({
       onZoomChange={setTimelineZoom}
       onSelectItem={(id, seekStart) => {
         setSelectedItemId(id);
+        if (!isDesktop) setMobileClipBarActive(true);
         if (seekStart !== undefined) {
           const clicked = project.timelineItems.find((item) => item.id === id);
           if (clicked && clicked.transitionIn !== 'cut') {
@@ -754,6 +770,7 @@ export function MontageView({
       onDuplicateSelected={() => selectedItemId && onDuplicateTimelineItem(selectedItemId)}
       onDeleteSelected={() => selectedItemId && onDeleteTimelineItem(selectedItemId)}
       onImportClick={() => quickImportRef.current?.click()}
+      onOpenSmartMontage={onOpenSmartMontage}
       onChangeAspectRatio={onChangeAspectRatio}
       onSwitchSequence={onSwitchSequence}
       onOpenNewSequence={() => setIsNewSeqOpen(true)}
@@ -840,7 +857,9 @@ export function MontageView({
                   onUpdatePreviewVolume(v);
                 }}
                 onImportClick={() => quickImportRef.current?.click()}
+                onOpenSmartMontage={onOpenSmartMontage}
                 onUpdateItemFraming={onUpdateTimelineItem}
+                onUpdateSubtitlePosition={handleUpdateSubtitlePosition}
               />
             </div>
             <div className="w-[268px] xl:w-[296px] shrink-0 min-h-0">{sharedInspector}</div>
@@ -850,9 +869,9 @@ export function MontageView({
           <div>{timelineEl}</div>
         </>
       ) : (
-        /* MOBILE STACKED PREVIEW + THUMB DOCK */
+        /* MOBILE CAPCUT LAYOUT: Live Preview + Always-Visible Timeline + Contextual Bottom Bar & Sheet */
         <div className="flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
-          <div className="shrink-0 h-[36dvh] min-h-[205px] max-h-[300px] flex flex-col">
+          <div className="flex-1 min-h-[195px] flex flex-col">
             <MontagePreviewStage
               playerBoxRef={playerBoxRef}
               videoRef={videoRef}
@@ -888,50 +907,163 @@ export function MontageView({
                 onUpdatePreviewVolume(v);
               }}
               onImportClick={() => quickImportRef.current?.click()}
+              onOpenSmartMontage={onOpenSmartMontage}
               onUpdateItemFraming={onUpdateTimelineItem}
+              onUpdateSubtitlePosition={handleUpdateSubtitlePosition}
             />
           </div>
 
-          {/* Mobile Dock Tabs */}
-          <div className="grid grid-cols-6 gap-1 bg-[#14161A] border border-white/[0.08] rounded-xl p-1 shrink-0">
-            {(
-              [
-                { id: 'timeline', label: 'Oś', icon: Layers },
-                { id: 'inspector', label: 'Klip', icon: Sliders },
-                { id: 'media', label: 'Media', icon: Film },
-                { id: 'subtitles', label: 'Tekst', icon: Type },
-                { id: 'audio', label: 'Audio', icon: Mic },
-                { id: 'color', label: 'Kolor', icon: Palette }
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = mobileDockTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setMobileDockTab(tab.id);
-                    if (tab.id !== 'timeline' && tab.id !== 'inspector') {
-                      setResourceTab(tab.id);
-                    }
-                  }}
-                  className={`min-h-[44px] rounded-lg flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
-                    active ? 'bg-[#00C2CB]/[0.12] text-[#00C2CB] font-semibold' : 'text-[#A9B3C1] hover:text-white'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+          <div className="shrink-0 overflow-y-auto max-h-[42dvh] custom-scrollbar">
+            {timelineEl}
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
-            {mobileDockTab === 'timeline' && timelineEl}
-            {mobileDockTab === 'inspector' && sharedInspector}
-            {mobileDockTab !== 'timeline' && mobileDockTab !== 'inspector' && sharedResourceBrowser}
-          </div>
+          {/* CapCut Contextual Slide-Up Tool Sheet */}
+          {mobileSheet && (
+            <div
+              role="dialog"
+              aria-modal="false"
+              aria-label="Panel narzędzia"
+              className="fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom))] z-45 max-h-[54dvh] rounded-t-2xl bg-[#14161A] border-t border-white/[0.12] shadow-[0_-16px_40px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden"
+            >
+              <div className="px-4 py-2 border-b border-white/[0.08] flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className="w-7 h-1 rounded-full bg-white/20" />
+                  <span className="text-xs font-semibold text-white">
+                    {mobileSheet === 'inspector' && 'Ustawienia klipu'}
+                    {mobileSheet === 'media' && 'Media projektu'}
+                    {mobileSheet === 'subtitles' && 'Napisy i AI'}
+                    {mobileSheet === 'audio' && 'Dźwięk i muzyka'}
+                    {mobileSheet === 'color' && 'Kolor i filtry'}
+                    {mobileSheet === 'format' && 'Format i kadrowanie'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileSheet(null)}
+                  aria-label="Zamknij panel"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#A9B3C1] hover:text-white bg-[#1D2026] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-2.5">
+                {mobileSheet === 'inspector' && sharedInspector}
+                {mobileSheet === 'format' && (
+                  <div className="space-y-4 p-1.5 text-xs">
+                    <div className="space-y-1.5">
+                      <p className="font-semibold text-white">Proporcje kadru</p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['16:9', '9:16', '1:1', '4:3'] as const).map((ratio) => (
+                          <button
+                            key={ratio}
+                            type="button"
+                            onClick={() => onChangeAspectRatio(ratio)}
+                            className={`h-10 rounded-lg font-mono font-semibold cursor-pointer ${
+                              project.settings.aspectRatio === ratio
+                                ? 'bg-[#00C2CB] text-[#071618]'
+                                : 'bg-[#0B0C0E] text-[#A9B3C1] border border-white/[0.08]'
+                            }`}
+                          >
+                            {ratio}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <p className="font-semibold text-white">Kadrowanie domyślne</p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'fit', label: 'Dopasuj' },
+                            { id: 'fill', label: 'Wypełnij' },
+                            { id: 'blur', label: 'Rozmycie' }
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              onUpdateSettings({ fitMode: opt.id });
+                              if (selectedItem) onUpdateTimelineItem(selectedItem.id, { fitMode: opt.id });
+                            }}
+                            className={`h-10 rounded-lg font-medium cursor-pointer ${
+                              (selectedItem?.fitMode || project.settings.fitMode) === opt.id
+                                ? 'bg-[#00C2CB] text-[#071618] font-bold'
+                                : 'bg-[#0B0C0E] text-[#A9B3C1] border border-white/[0.08]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <p className="font-semibold text-white">Pasy kinowe (Letterbox)</p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'none', label: 'Brak' },
+                            { id: '1.85:1', label: '1.85:1' },
+                            { id: '2.39:1', label: '2.39:1' }
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onUpdateSettings({ letterbox: opt.id })}
+                            className={`h-10 rounded-lg font-mono font-medium cursor-pointer ${
+                              project.settings.letterbox === opt.id
+                                ? 'bg-[#00C2CB] text-[#071618] font-bold'
+                                : 'bg-[#0B0C0E] text-[#A9B3C1] border border-white/[0.08]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {(mobileSheet === 'media' ||
+                  mobileSheet === 'subtitles' ||
+                  mobileSheet === 'audio' ||
+                  mobileSheet === 'color') &&
+                  sharedResourceBrowser}
+              </div>
+            </div>
+          )}
+
+          {/* CapCut-Style Fixed Bottom Contextual Toolbar */}
+          <MobileCapCutBar
+            hasSelectedClip={Boolean(mobileClipBarActive && selectedItem)}
+            activeSheet={mobileSheet}
+            onDeselectClip={() => {
+              setMobileClipBarActive(false);
+              setMobileSheet(null);
+            }}
+            onOpenSmartMontage={() => {
+              setMobileSheet(null);
+              onOpenSmartMontage?.();
+            }}
+            onOpenSheet={(sheet) => {
+              if (mobileSheet === sheet) {
+                setMobileSheet(null);
+                return;
+              }
+              if (sheet === 'media' || sheet === 'subtitles' || sheet === 'audio' || sheet === 'color') {
+                setResourceTab(sheet);
+              }
+              setMobileSheet(sheet);
+            }}
+            onSplitAtPlayhead={handleSplitAtPlayhead}
+            onDuplicateSelected={() => selectedItemId && onDuplicateTimelineItem(selectedItemId)}
+            onDeleteSelected={() => {
+              if (selectedItemId) onDeleteTimelineItem(selectedItemId);
+              setMobileClipBarActive(false);
+              setMobileSheet(null);
+            }}
+            onOpenExport={onOpenExport}
+          />
         </div>
       )}
 

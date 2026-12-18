@@ -387,5 +387,177 @@ export const studioStorage = {
     } finally {
       db.close();
     }
+  },
+
+  async listLocalProjects(): Promise<LocalProjectRecord[]> {
+    const db = await openDb();
+    if (db) {
+      try {
+        const list = await new Promise<LocalProjectRecord[] | null>((resolve) => {
+          try {
+            const tx = db.transaction(STORE_DRAFTS, 'readonly');
+            const req = tx.objectStore(STORE_DRAFTS).get(REGISTRY_KEY);
+            req.onsuccess = () =>
+              resolve(Array.isArray(req.result) ? (req.result as LocalProjectRecord[]) : null);
+            req.onerror = () => resolve(null);
+            tx.onabort = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (list) {
+          return [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        }
+      } finally {
+        db.close();
+      }
+    }
+    try {
+      const raw = localStorage.getItem(LS_REGISTRY_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as LocalProjectRecord[];
+      }
+    } catch {
+      return [];
+    }
+    return [];
+  },
+
+  async saveProjectRecord(project: ProjectState, destination?: SaveDestination): Promise<void> {
+    const existingList = await this.listLocalProjects();
+    const prev = existingList.find((item) => item.id === project.id);
+    const totalDurationSec = project.timelineItems.reduce(
+      (max, item) => Math.max(max, item.timelineStart + item.duration),
+      0
+    );
+    const nextRecord: LocalProjectRecord = {
+      id: project.id,
+      name: project.name || 'Nowy projekt',
+      aspectRatio: project.settings.aspectRatio,
+      clipCount: project.mediaLibrary.length,
+      totalDurationSec: Math.round(totalDurationSec * 100) / 100,
+      saveDestination: destination || prev?.saveDestination || 'local',
+      updatedAt: new Date().toISOString()
+    };
+    const nextList = [
+      nextRecord,
+      ...existingList.filter((item) => item.id !== project.id)
+    ].slice(0, 40);
+
+    try {
+      localStorage.setItem(LS_REGISTRY_KEY, JSON.stringify(nextList));
+    } catch {
+      // Ignore fallback quota issues.
+    }
+
+    const db = await openDb();
+    if (!db) return;
+    try {
+      await writeTransaction(
+        db,
+        STORE_DRAFTS,
+        (store) => {
+          store.put(project, `${PROJECT_KEY_PREFIX}${project.id}`);
+          store.put(nextList, REGISTRY_KEY);
+        },
+        'Nie udało się zapisać projektu na liście lokalnej.'
+      );
+    } finally {
+      db.close();
+    }
+  },
+
+  async loadLocalProjectById(id: string): Promise<ProjectState | null> {
+    const db = await openDb();
+    if (!db) return null;
+    try {
+      return await new Promise<ProjectState | null>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_DRAFTS, 'readonly');
+          const req = tx.objectStore(STORE_DRAFTS).get(`${PROJECT_KEY_PREFIX}${id}`);
+          req.onsuccess = () => resolve((req.result as ProjectState) || null);
+          req.onerror = () => resolve(null);
+          tx.onabort = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    } finally {
+      db.close();
+    }
+  },
+
+  async deleteLocalProjectById(id: string): Promise<void> {
+    const existingList = await this.listLocalProjects();
+    const nextList = existingList.filter((item) => item.id !== id);
+    try {
+      localStorage.setItem(LS_REGISTRY_KEY, JSON.stringify(nextList));
+    } catch {
+      // Ignore.
+    }
+    const db = await openDb();
+    if (!db) return;
+    try {
+      await writeTransaction(
+        db,
+        STORE_DRAFTS,
+        (store) => {
+          store.delete(`${PROJECT_KEY_PREFIX}${id}`);
+          store.put(nextList, REGISTRY_KEY);
+        },
+        'Nie udało się usunąć projektu z listy lokalnej.'
+      );
+    } finally {
+      db.close();
+    }
+  },
+
+  async getProjectSaveDestination(id: string): Promise<SaveDestination> {
+    const list = await this.listLocalProjects();
+    return list.find((item) => item.id === id)?.saveDestination || 'local';
+  },
+
+  async setProjectSaveDestination(id: string, destination: SaveDestination): Promise<void> {
+    const list = await this.listLocalProjects();
+    const nextList = list.map((item) =>
+      item.id === id
+        ? { ...item, saveDestination: destination, updatedAt: new Date().toISOString() }
+        : item
+    );
+    try {
+      localStorage.setItem(LS_REGISTRY_KEY, JSON.stringify(nextList));
+    } catch {
+      // Ignore.
+    }
+    const db = await openDb();
+    if (!db) return;
+    try {
+      await writeTransaction(
+        db,
+        STORE_DRAFTS,
+        (store) => store.put(nextList, REGISTRY_KEY),
+        'Nie udało się zapisać preferowanego miejsca zapisu.'
+      );
+    } finally {
+      db.close();
+    }
   }
 };
+
+export type SaveDestination = 'local' | 'firebase' | 'drive' | 'json';
+
+export interface LocalProjectRecord {
+  id: string;
+  name: string;
+  aspectRatio: ProjectState['settings']['aspectRatio'];
+  clipCount: number;
+  totalDurationSec: number;
+  saveDestination: SaveDestination;
+  updatedAt: string;
+}
+
+const REGISTRY_KEY = 'registry:projects_v1';
+const PROJECT_KEY_PREFIX = 'project:';
+const LS_REGISTRY_KEY = 'kapi_studio_registry_fallback_v1';
+

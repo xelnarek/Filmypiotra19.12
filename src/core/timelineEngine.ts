@@ -14,7 +14,7 @@ import {
   type TextLayer,
   type TimelineItem,
   type TransitionType
-} from '../types/project';
+} from '../types/project.ts';
 
 export interface LiveClipHandle {
   file?: File;

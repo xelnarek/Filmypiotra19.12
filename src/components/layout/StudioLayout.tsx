@@ -44,6 +44,8 @@ interface StudioLayoutProps {
   onRedo: () => void;
   onOpenTemplates: () => void;
   onOpenDrive: () => void;
+  onOpenSaveDestination?: () => void;
+  hideMobileBottomNav?: boolean;
 }
 
 const NAV_ITEMS: Array<{
@@ -73,7 +75,9 @@ export function StudioLayout({
   onUndo,
   onRedo,
   onOpenTemplates,
-  onOpenDrive
+  onOpenDrive,
+  onOpenSaveDestination,
+  hideMobileBottomNav = false
 }: StudioLayoutProps) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
@@ -218,6 +222,32 @@ export function StudioLayout({
               </div>
 
               <div className="space-y-1">
+                <p className="px-2 pb-1 text-xs font-medium text-[#7B8696]">Obszar roboczy</p>
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setIsMobileDrawerOpen(false);
+                        onTabChange(item.id);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                        isActive
+                          ? 'bg-[#00C2CB] text-[#071618] font-semibold'
+                          : 'text-[#F5F7FA] hover:bg-[#1D2026] font-medium'
+                      }`}
+                    >
+                      <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#071618]' : 'text-[#A9B3C1]'}`} />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1 pt-2 border-t border-white/[0.08]">
                 <p className="px-2 pb-1 text-xs font-medium text-[#7B8696]">Dodatkowe</p>
                 {utilityTools.map((tool) => {
                   const Icon = tool.icon;
@@ -422,9 +452,9 @@ export function StudioLayout({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onSaveNow}
-              title={saveTitle}
-              aria-label={saveTitle}
+              onClick={onOpenSaveDestination || onSaveNow}
+              title={onOpenSaveDestination ? 'Wybierz miejsce zapisu projektu (Ctrl+S)' : saveTitle}
+              aria-label={onOpenSaveDestination ? 'Wybierz miejsce zapisu projektu' : saveTitle}
               className={`h-9 sm:h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 hasError
                   ? 'bg-rose-500/15 text-rose-300 border border-rose-500/35 hover:bg-rose-500/25'
@@ -459,35 +489,37 @@ export function StudioLayout({
         </header>
 
         {/* Active View Viewport */}
-        <main className="flex-1 min-h-0 w-full overflow-hidden flex flex-col pb-[calc(60px+env(safe-area-inset-bottom))] lg:pb-0">
+        <main className="flex-1 min-h-0 w-full overflow-hidden flex flex-col pb-[calc(62px+env(safe-area-inset-bottom))] lg:pb-0">
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav
-        aria-label="Nawigacja mobilna"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(60px+env(safe-area-inset-bottom))] bg-[#14161A]/95 backdrop-blur-md border-t border-white/[0.08] px-1.5 pb-safe grid grid-cols-4 items-center"
-      >
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onTabChange(item.id)}
-              aria-current={isActive ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-1 min-h-[46px] rounded-xl transition-colors cursor-pointer ${
-                isActive ? 'text-[#00C2CB] font-semibold bg-[#00C2CB]/[0.08]' : 'text-[#A9B3C1] hover:text-white'
-              }`}
-            >
-              <Icon className="w-[18px] h-[18px]" />
-              <span className="text-[11px] leading-none whitespace-nowrap">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom Navigation Bar (hidden in MontageView so CapCut contextual bar sits cleanly at the bottom) */}
+      {!hideMobileBottomNav && (
+        <nav
+          aria-label="Nawigacja mobilna"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(60px+env(safe-area-inset-bottom))] bg-[#14161A]/95 backdrop-blur-md border-t border-white/[0.08] px-1.5 pb-safe grid grid-cols-4 items-center"
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onTabChange(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center gap-1 min-h-[46px] rounded-xl transition-colors cursor-pointer ${
+                  isActive ? 'text-[#00C2CB] font-semibold bg-[#00C2CB]/[0.08]' : 'text-[#A9B3C1] hover:text-white'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px]" />
+                <span className="text-[11px] leading-none whitespace-nowrap">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {installHelpOpen && (
         <div
