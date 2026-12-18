@@ -8,11 +8,17 @@ import type {
   MediaClip,
   ProjectState,
   SubtitleStyle,
+  TextLayer,
   TimelineItem,
   TitleEntranceStyle,
   TransitionType
 } from '../types/project';
-import { COLOR_GRADE_PRESETS, resequenceTimelineItems, roundTime } from './timelineEngine.ts';
+import {
+  COLOR_GRADE_PRESETS,
+  getSubtitleStylePalette,
+  resequenceTimelineItems,
+  roundTime
+} from './timelineEngine.ts';
 
 export type SmartMontagePacing = 'dynamic' | 'balanced' | 'calm' | 'vlog';
 
@@ -30,18 +36,51 @@ export interface SmartMontageClipInput {
   width: number;
   height: number;
   orientation: 'landscape' | 'portrait' | 'square';
+  aspectRatio?: AspectRatioMode;
   hasAudio: boolean;
+  isFavorite?: boolean;
   frames?: SmartMontageFrame[];
 }
+
+export interface SmartMontageCurrentTimelineItem {
+  id: string;
+  clipId: string;
+  name: string;
+  timelineStart: number;
+  duration: number;
+  sourceStart: number;
+  sourceEnd: number;
+  speed: number;
+  volume: number;
+  muted: boolean;
+  scale: number;
+  rotation: 0 | 90 | 180 | 270;
+  fitMode: FitMode;
+  transitionIn: TransitionType;
+  transitionOut: TransitionType;
+}
+
+export type OverlayPosition = 'top' | 'center' | 'bottom';
 
 export interface SmartMontageClipPlan {
   clipId: string;
   sourceStart: number;
   sourceEnd: number;
   speed: number;
+  volume?: number;
+  scale?: number;
+  rotation?: 0 | 90 | 180 | 270;
+  fitMode?: FitMode;
   transitionIn: TransitionType;
+  transitionOut?: TransitionType;
   transitionDuration: number;
   kenBurns: KenBurnsPreset;
+  muted?: boolean;
+  colorAdjustments?: Partial<ColorAdjustments>;
+  overlayText?: string;
+  overlayPosition?: OverlayPosition;
+  overlayStyle?: SubtitleStyle;
+  overlayColor?: string;
   reason?: string;
 }
 
@@ -61,6 +100,10 @@ export interface SmartMontagePlan {
   colorPreset: ColorGradePreset;
   colorAdjustments?: Partial<ColorAdjustments>;
   subtitleStyle: SubtitleStyle;
+  targetFps?: 24 | 30 | 60;
+  watermarkText?: string;
+  audioDucking?: boolean;
+  muteOriginalAudio?: boolean;
   introCard: SmartMontageCardPlan;
   outroCard: SmartMontageCardPlan;
   clips: SmartMontageClipPlan[];
@@ -71,6 +114,16 @@ export interface SmartMontageApplyToggles {
   applyTransitions: boolean;
   applyCards: boolean;
   applyColorAndFormat: boolean;
+}
+
+export interface SanitizeSmartMontageOptions {
+  targetDurationSec?: number;
+  forcedIntroText?: string;
+  forcedOutroText?: string;
+  includeCards?: boolean;
+  includeTransitions?: boolean;
+  includeColor?: boolean;
+  musicBpm?: number;
 }
 
 const VALID_ASPECTS = new Set<AspectRatioMode>(['16:9', '9:16', '1:1', '4:3']);
@@ -104,6 +157,8 @@ const VALID_CARD_ANIM = new Set<TitleEntranceStyle>([
   'pop_scale',
   'zoom_fade'
 ]);
+const VALID_ROTATIONS = new Set<0 | 90 | 180 | 270>([0, 90, 180, 270]);
+const VALID_OVERLAY_POS = new Set<OverlayPosition>(['top', 'center', 'bottom']);
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {
   const num = typeof value === 'number' ? value : Number(value);
@@ -116,14 +171,34 @@ function asCleanText(value: unknown, maxLen: number): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
+function parseColorAdjustments(raw: unknown): Partial<ColorAdjustments> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const adj = raw as Record<string, unknown>;
+  const out: Partial<ColorAdjustments> = {};
+  if (adj.brightness !== undefined) out.brightness = Math.round(clamp(adj.brightness, 50, 150, 100));
+  if (adj.contrast !== undefined) out.contrast = Math.round(clamp(adj.contrast, 50, 160, 100));
+  if (adj.saturation !== undefined) out.saturation = Math.round(clamp(adj.saturation, 0, 200, 100));
+  if (adj.warmth !== undefined) out.warmth = Math.round(clamp(adj.warmth, -50, 50, 0));
+  if (adj.vignette !== undefined) out.vignette = Math.round(clamp(adj.vignette, 0, 100, 0));
+  if (adj.glow !== undefined) out.glow = Math.round(clamp(adj.glow, 0, 100, 0));
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseHexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(trimmed) ? trimmed : undefined;
+}
+
 /**
- * Validates and clamps an untrusted AI montage plan JSON payload against real clips.
- * Guarantees safe durations, valid transitions, existing clip IDs, and bounded adjustments.
+ * Validates, clamps, and refines an untrusted AI montage plan JSON payload against real clips.
+ * Guarantees safe durations, valid transitions, existing clip IDs, target duration pacing, and explicit cards.
  */
 export function sanitizeSmartMontagePlan(
   raw: unknown,
   clips: Array<Pick<MediaClip, 'id' | 'type' | 'duration'>>,
-  fallbackAspect: AspectRatioMode = '16:9'
+  fallbackAspect: AspectRatioMode = '16:9',
+  options: SanitizeSmartMontageOptions = {}
 ): SmartMontagePlan {
   const clipById = new Map(clips.map((c) => [c.id, c]));
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -136,46 +211,58 @@ export function sanitizeSmartMontagePlan(
     : aspectRatio === '9:16'
       ? 'fill'
       : 'fit';
-  const letterbox: LetterboxMode = VALID_LETTERBOX.has(src.letterbox as LetterboxMode)
-    ? (src.letterbox as LetterboxMode)
-    : 'none';
-  const colorPreset: ColorGradePreset = VALID_COLOR_PRESETS.has(src.colorPreset as ColorGradePreset)
-    ? (src.colorPreset as ColorGradePreset)
-    : 'none';
+  const letterbox: LetterboxMode =
+    options.includeColor === false
+      ? 'none'
+      : VALID_LETTERBOX.has(src.letterbox as LetterboxMode)
+        ? (src.letterbox as LetterboxMode)
+        : 'none';
+  const colorPreset: ColorGradePreset =
+    options.includeColor === false
+      ? 'none'
+      : VALID_COLOR_PRESETS.has(src.colorPreset as ColorGradePreset)
+        ? (src.colorPreset as ColorGradePreset)
+        : 'none';
   const subtitleStyle: SubtitleStyle = VALID_SUB_STYLES.has(src.subtitleStyle as SubtitleStyle)
     ? (src.subtitleStyle as SubtitleStyle)
     : 'cinematic';
 
-  const rawAdj =
-    src.colorAdjustments && typeof src.colorAdjustments === 'object'
-      ? (src.colorAdjustments as Record<string, unknown>)
-      : null;
-  const colorAdjustments: Partial<ColorAdjustments> | undefined = rawAdj
-    ? {
-        brightness: Math.round(clamp(rawAdj.brightness, 70, 130, 100)),
-        contrast: Math.round(clamp(rawAdj.contrast, 70, 140, 100)),
-        saturation: Math.round(clamp(rawAdj.saturation, 0, 170, 100)),
-        warmth: Math.round(clamp(rawAdj.warmth, -35, 35, 0)),
-        vignette: Math.round(clamp(rawAdj.vignette, 0, 60, 0)),
-        glow: Math.round(clamp(rawAdj.glow, 0, 50, 0))
-      }
-    : undefined;
+  const colorAdjustments =
+    options.includeColor === false ? undefined : parseColorAdjustments(src.colorAdjustments);
 
-  const parseCard = (rawCard: unknown, defaultAnim: TitleEntranceStyle): SmartMontageCardPlan => {
+  const rawFps = Number(src.targetFps);
+  const targetFps: 24 | 30 | 60 | undefined =
+    rawFps === 24 || rawFps === 30 || rawFps === 60 ? rawFps : undefined;
+  const watermarkText =
+    typeof src.watermarkText === 'string' ? asCleanText(src.watermarkText, 60) : undefined;
+  const audioDucking = typeof src.audioDucking === 'boolean' ? src.audioDucking : undefined;
+
+  const parseCard = (
+    rawCard: unknown,
+    defaultAnim: TitleEntranceStyle,
+    forcedText?: string
+  ): SmartMontageCardPlan => {
+    if (options.includeCards === false) {
+      return { enabled: false, text: '', duration: 2.4, animation: defaultAnim };
+    }
     const obj = rawCard && typeof rawCard === 'object' ? (rawCard as Record<string, unknown>) : {};
-    const text = asCleanText(obj.text, 80);
-    const subtitle = asCleanText(obj.subtitle, 100);
-    const enabled = Boolean(obj.enabled) && text.length > 0;
+    const aiText = asCleanText(obj.text, 120);
+    const explicitText = asCleanText(forcedText, 120);
+    const text = explicitText || aiText;
+    const subtitle = asCleanText(obj.subtitle, 140);
+    const enabled = (Boolean(obj.enabled) || explicitText.length > 0) && text.length > 0;
     return {
       enabled,
       text,
       subtitle: subtitle || undefined,
-      duration: roundTime(clamp(obj.duration, 1.2, 6, 2.6)),
+      duration: roundTime(clamp(obj.duration, 0.8, 15, 2.5)),
       animation: VALID_CARD_ANIM.has(obj.animation as TitleEntranceStyle)
         ? (obj.animation as TitleEntranceStyle)
         : defaultAnim
     };
   };
+
+  const muteOriginalAudio = Boolean(src.muteOriginalAudio);
 
   const rawClips = Array.isArray(src.clips) ? src.clips : [];
   const plannedClips: SmartMontageClipPlan[] = [];
@@ -186,9 +273,10 @@ export function sanitizeSmartMontagePlan(
     const clip = clipById.get(clipId);
     if (!clip) continue;
 
-    const maxDur = clip.type === 'image' ? 12 : Math.max(0.5, clip.duration || 3);
-    const speed = clip.type === 'image' ? 1 : roundTime(clamp(item.speed, 0.5, 2.0, 1));
-    let sourceStart = clip.type === 'image' ? 0 : roundTime(clamp(item.sourceStart, 0, Math.max(0, maxDur - 0.5), 0));
+    const maxDur = clip.type === 'image' ? 60 : Math.max(0.5, clip.duration || 3);
+    const speed = clip.type === 'image' ? 1 : roundTime(clamp(item.speed, 0.25, 4.0, 1));
+    let sourceStart =
+      clip.type === 'image' ? 0 : roundTime(clamp(item.sourceStart, 0, Math.max(0, maxDur - 0.5), 0));
     const defaultEnd = clip.type === 'image' ? Math.min(4, maxDur) : Math.min(maxDur, sourceStart + 6);
     let sourceEnd = roundTime(clamp(item.sourceEnd, sourceStart + 0.5, maxDur, defaultEnd));
     if (sourceEnd - sourceStart < 0.5) {
@@ -199,55 +287,144 @@ export function sanitizeSmartMontagePlan(
     const isFirst = plannedClips.length === 0;
     const rawTrans = item.transitionIn as TransitionType;
     const transitionIn: TransitionType =
-      !isFirst && VALID_TRANSITIONS.has(rawTrans) ? rawTrans : 'cut';
-    const maxTransDur = Math.min(1.5, ((sourceEnd - sourceStart) / speed) * 0.45);
+      options.includeTransitions !== false && !isFirst && VALID_TRANSITIONS.has(rawTrans)
+        ? rawTrans
+        : 'cut';
+    const rawTransOut = item.transitionOut as TransitionType;
+    const transitionOut: TransitionType | undefined =
+      options.includeTransitions !== false && VALID_TRANSITIONS.has(rawTransOut)
+        ? rawTransOut
+        : undefined;
+    const maxTransDur = Math.min(2.5, ((sourceEnd - sourceStart) / speed) * 0.45);
     const transitionDuration =
-      transitionIn === 'cut' ? 0.5 : roundTime(clamp(item.transitionDuration, 0.25, Math.max(0.25, maxTransDur), 0.5));
+      transitionIn === 'cut' && (!transitionOut || transitionOut === 'cut')
+        ? 0.5
+        : roundTime(clamp(item.transitionDuration, 0.2, Math.max(0.25, maxTransDur), 0.5));
     const kenBurns: KenBurnsPreset =
-      clip.type === 'image' && VALID_KEN_BURNS.has(item.kenBurns as KenBurnsPreset)
+      VALID_KEN_BURNS.has(item.kenBurns as KenBurnsPreset)
         ? (item.kenBurns as KenBurnsPreset)
         : clip.type === 'image'
           ? 'zoom_in'
           : 'none';
+    const volume =
+      item.volume !== undefined ? roundTime(clamp(item.volume, 0, 1.5, 1)) : undefined;
+    const scale =
+      item.scale !== undefined ? roundTime(clamp(item.scale, 1, 3.0, 1)) : undefined;
+    const rawRot = Number(item.rotation) as 0 | 90 | 180 | 270;
+    const rotation = VALID_ROTATIONS.has(rawRot) ? rawRot : undefined;
+    const clipFitMode = VALID_FITS.has(item.fitMode as FitMode) ? (item.fitMode as FitMode) : undefined;
+    const clipColor =
+      options.includeColor === false ? undefined : parseColorAdjustments(item.colorAdjustments);
+    const overlayText =
+      options.includeCards === false ? undefined : asCleanText(item.overlayText, 120) || undefined;
+    const overlayPosition = VALID_OVERLAY_POS.has(item.overlayPosition as OverlayPosition)
+      ? (item.overlayPosition as OverlayPosition)
+      : undefined;
+    const overlayStyle = VALID_SUB_STYLES.has(item.overlayStyle as SubtitleStyle)
+      ? (item.overlayStyle as SubtitleStyle)
+      : undefined;
+    const overlayColor = parseHexColor(item.overlayColor);
 
     plannedClips.push({
       clipId,
       sourceStart,
       sourceEnd,
       speed,
+      volume,
+      scale,
+      rotation,
+      fitMode: clipFitMode,
       transitionIn,
+      transitionOut,
       transitionDuration,
       kenBurns,
-      reason: asCleanText(item.reason, 120) || undefined
+      muted: typeof item.muted === 'boolean' ? item.muted : muteOriginalAudio || undefined,
+      colorAdjustments: clipColor,
+      overlayText,
+      overlayPosition,
+      overlayStyle,
+      overlayColor,
+      reason: asCleanText(item.reason, 160) || undefined
     });
   }
 
   // Fallback to all provided clips in original order if model returned empty array
   if (plannedClips.length === 0) {
     clips.forEach((clip, idx) => {
-      const end = clip.type === 'image' ? 3.5 : Math.max(0.5, Math.min(clip.duration || 3.5, 10));
+      const end = clip.type === 'image' ? 3.5 : Math.max(0.5, Math.min(clip.duration || 3.5, 12));
       plannedClips.push({
         clipId: clip.id,
         sourceStart: 0,
         sourceEnd: roundTime(end),
         speed: 1,
-        transitionIn: idx === 0 ? 'cut' : 'dissolve',
+        transitionIn: options.includeTransitions === false || idx === 0 ? 'cut' : 'dissolve',
         transitionDuration: 0.45,
         kenBurns: clip.type === 'image' ? 'zoom_in' : 'none'
       });
     });
   }
 
+  // Subtle music beat alignment when a music BPM track is present
+  const musicBpm = options.musicBpm;
+  if (musicBpm && Number.isFinite(musicBpm) && musicBpm >= 40 && musicBpm <= 240) {
+    const beatSec = 60 / musicBpm;
+    for (const p of plannedClips) {
+      const clip = clipById.get(p.clipId);
+      if (!clip) continue;
+      const curOutDur = (p.sourceEnd - p.sourceStart) / Math.max(0.25, p.speed);
+      const beats = Math.max(2, Math.round(curOutDur / beatSec));
+      const desiredOutDur = beats * beatSec;
+      const maxSource = clip.type === 'image' ? 60 : Math.max(0.6, clip.duration || 3);
+      const desiredEnd = roundTime(p.sourceStart + desiredOutDur * p.speed);
+      if (desiredEnd >= p.sourceStart + 0.6 && desiredEnd <= maxSource) {
+        p.sourceEnd = desiredEnd;
+      }
+    }
+  }
+
+  // Enforce requested targetDurationSec proportionally if AI missed target by > 18%
+  const targetDur = options.targetDurationSec;
+  if (targetDur && Number.isFinite(targetDur) && targetDur >= 3 && plannedClips.length > 0) {
+    const currentDur = plannedClips.reduce(
+      (sum, p) => sum + (p.sourceEnd - p.sourceStart) / Math.max(0.25, p.speed),
+      0
+    );
+    if (currentDur > 0 && Math.abs(currentDur - targetDur) / targetDur > 0.18) {
+      const ratio = targetDur / currentDur;
+      for (const p of plannedClips) {
+        const clip = clipById.get(p.clipId);
+        if (!clip) continue;
+        const maxSource = clip.type === 'image' ? 60 : Math.max(0.8, clip.duration || 3);
+        const curOut = (p.sourceEnd - p.sourceStart) / Math.max(0.25, p.speed);
+        const nextOut = Math.max(0.8, curOut * ratio);
+        const center = (p.sourceStart + p.sourceEnd) / 2;
+        const halfSrc = (nextOut * p.speed) / 2;
+        let nextStart = clip.type === 'image' ? 0 : roundTime(Math.max(0, center - halfSrc));
+        let nextEnd = roundTime(Math.min(maxSource, nextStart + nextOut * p.speed));
+        if (nextEnd - nextStart < 0.6) {
+          nextStart = Math.max(0, maxSource - 0.6);
+          nextEnd = maxSource;
+        }
+        p.sourceStart = nextStart;
+        p.sourceEnd = nextEnd;
+      }
+    }
+  }
+
   return {
-    summary: asCleanText(src.summary, 240) || 'Propozycja automatycznego montażu dopasowana do Twoich klipów.',
+    summary: asCleanText(src.summary, 400) || 'Propozycja automatycznego montażu dopasowana do Twoich klipów.',
     aspectRatio,
     fitMode,
     letterbox,
     colorPreset,
     colorAdjustments,
     subtitleStyle,
-    introCard: parseCard(src.introCard, 'fade_in'),
-    outroCard: parseCard(src.outroCard, 'fade_in'),
+    targetFps,
+    watermarkText,
+    audioDucking,
+    muteOriginalAudio,
+    introCard: parseCard(src.introCard, 'fade_in', options.forcedIntroText),
+    outroCard: parseCard(src.outroCard, 'fade_in', options.forcedOutroText),
     clips: plannedClips
   };
 }
@@ -291,23 +468,28 @@ export function applySmartMontagePlan(
           timelineStart: 0,
           duration: dur,
           speed: p.speed || 1,
-          volume: existing?.volume ?? 1,
-          muted: existing?.muted ?? false,
-          fitMode: baseFit,
-          scale: existing?.scale ?? 1,
+          volume: p.volume ?? existing?.volume ?? 1,
+          muted: typeof p.muted === 'boolean' ? p.muted : Boolean(plan.muteOriginalAudio || existing?.muted),
+          fitMode: p.fitMode ?? baseFit,
+          scale: p.scale ?? existing?.scale ?? 1,
           panX: existing?.panX,
           panY: existing?.panY,
           kenBurns: p.kenBurns,
-          rotation: existing?.rotation ?? 0,
+          rotation: p.rotation ?? existing?.rotation ?? 0,
           transitionIn: toggles.applyTransitions ? (idx === 0 ? 'cut' : p.transitionIn) : existing?.transitionIn ?? 'cut',
-          transitionOut: existing?.transitionOut ?? 'cut',
+          transitionOut: toggles.applyTransitions
+            ? (p.transitionOut ?? existing?.transitionOut ?? 'cut')
+            : existing?.transitionOut ?? 'cut',
           transitionDuration: toggles.applyTransitions ? p.transitionDuration : existing?.transitionDuration ?? 0.5,
-          colorAdjustments: existing?.colorAdjustments,
+          colorAdjustments:
+            toggles.applyColorAndFormat && p.colorAdjustments
+              ? { ...(existing?.colorAdjustments || {}), ...p.colorAdjustments }
+              : existing?.colorAdjustments,
           titleCard: undefined,
           outroCard: undefined
         };
       });
-    // Ensure unique IDs in case AI reused the same clip twice
+    // Ensure unique IDs in case AI reused the same clip twice for multiple highlights
     const seen = new Set<string>();
     nextItems = nextItems.map((item, idx) => {
       if (!seen.has(item.id)) {
@@ -321,17 +503,37 @@ export function applySmartMontagePlan(
   } else {
     nextItems = project.timelineItems.map((item, idx) => {
       const planned = plan.clips[idx] || plan.clips.find((p) => p.clipId === item.clipId);
+      const nextSpeed = planned?.speed || item.speed || 1;
+      const nextDur =
+        planned && nextSpeed !== item.speed
+          ? roundTime(Math.max(0.25, (item.sourceEnd - item.sourceStart) / Math.max(0.25, nextSpeed)))
+          : item.duration;
       return {
         ...item,
-        fitMode: toggles.applyColorAndFormat ? plan.fitMode : item.fitMode,
+        speed: nextSpeed,
+        duration: nextDur,
+        volume: planned?.volume ?? item.volume,
+        fitMode: planned?.fitMode ?? (toggles.applyColorAndFormat ? plan.fitMode : item.fitMode),
+        scale: planned?.scale ?? item.scale,
+        rotation: planned?.rotation ?? item.rotation,
+        kenBurns: planned?.kenBurns ?? item.kenBurns,
+        muted: typeof planned?.muted === 'boolean' ? planned.muted : item.muted,
         transitionIn:
           toggles.applyTransitions && planned
             ? idx === 0
               ? 'cut'
               : planned.transitionIn
             : item.transitionIn,
+        transitionOut:
+          toggles.applyTransitions && planned?.transitionOut
+            ? planned.transitionOut
+            : item.transitionOut,
         transitionDuration:
-          toggles.applyTransitions && planned ? planned.transitionDuration : item.transitionDuration
+          toggles.applyTransitions && planned ? planned.transitionDuration : item.transitionDuration,
+        colorAdjustments:
+          toggles.applyColorAndFormat && planned?.colorAdjustments
+            ? { ...(item.colorAdjustments || {}), ...planned.colorAdjustments }
+            : item.colorAdjustments
       };
     });
   }
@@ -370,6 +572,42 @@ export function applySmartMontagePlan(
     }
   }
 
+  // Generate optional per-clip chapter/caption overlays while preserving spoken AI subtitles
+  let nextTextLayers: TextLayer[] = project.textLayers;
+  if (toggles.applyCards) {
+    const preservedSpokenLayers = project.textLayers.filter((l) => !l.id.startsWith('tl_ai_card_'));
+    const cardOverlays: TextLayer[] = [];
+    nextItems.forEach((item, idx) => {
+      const planned = plan.clips[idx];
+      if (!planned?.overlayText) return;
+      const style = planned.overlayStyle || plan.subtitleStyle || 'cinematic';
+      const palette = getSubtitleStylePalette(style, planned.overlayColor);
+      const posY =
+        planned.overlayPosition === 'top'
+          ? 0.16
+          : planned.overlayPosition === 'center'
+            ? 0.5
+            : 0.82;
+      cardOverlays.push({
+        id: `tl_ai_card_${Date.now()}_${idx}`,
+        text: planned.overlayText,
+        style,
+        animation: 'fade_in',
+        timelineStart: roundTime(item.timelineStart + Math.min(0.25, item.duration * 0.1)),
+        duration: roundTime(Math.max(0.8, Math.min(6.0, item.duration * 0.78))),
+        positionY: posY,
+        fontSize: 30,
+        color: palette.textColor,
+        backgroundColor: palette.backgroundColor
+      });
+    });
+    if (cardOverlays.length > 0) {
+      nextTextLayers = [...preservedSpokenLayers, ...cardOverlays].sort(
+        (a, b) => a.timelineStart - b.timelineStart
+      );
+    }
+  }
+
   let nextSettings = project.settings;
   if (toggles.applyColorAndFormat) {
     const presetObj = COLOR_GRADE_PRESETS[plan.colorPreset] || COLOR_GRADE_PRESETS.none;
@@ -381,15 +619,21 @@ export function applySmartMontagePlan(
       colorPreset: plan.colorPreset,
       colorGrade: {
         ...presetObj.adjustments,
-        ...(plan.colorAdjustments && plan.colorPreset === 'none' ? plan.colorAdjustments : {})
-      }
+        ...(plan.colorAdjustments || {})
+      },
+      ...(plan.targetFps ? { targetFps: plan.targetFps } : {}),
+      ...(typeof plan.audioDucking === 'boolean' ? { audioDucking: plan.audioDucking } : {}),
+      ...(plan.watermarkText !== undefined && plan.watermarkText.length > 0
+        ? { watermarkText: plan.watermarkText }
+        : {})
     };
   }
 
   return {
     ...project,
     settings: nextSettings,
-    timelineItems: nextItems
+    timelineItems: nextItems,
+    textLayers: nextTextLayers
   };
 }
 
@@ -461,9 +705,11 @@ export async function extractClipKeyframes(
   }
 
   const timestamps =
-    clip.duration >= 6
-      ? [clip.duration * 0.12, clip.duration * 0.5, clip.duration * 0.85]
-      : [clip.duration * 0.25, clip.duration * 0.75];
+    clip.duration >= 12
+      ? [clip.duration * 0.1, clip.duration * 0.35, clip.duration * 0.65, clip.duration * 0.88]
+      : clip.duration >= 5
+        ? [clip.duration * 0.15, clip.duration * 0.5, clip.duration * 0.85]
+        : [clip.duration * 0.2, clip.duration * 0.8];
 
   return new Promise((resolve) => {
     const video = document.createElement('video');
@@ -485,44 +731,46 @@ export async function extractClipKeyframes(
     const hardTimer = window.setTimeout(() => {
       cleanup();
       resolve(frames);
-    }, 6500);
+    }, 7500);
+
+    const grabCurrentFrame = (label: string): SmartMontageFrame | null => {
+      try {
+        const vw = video.videoWidth || clip.width || maxWidth;
+        const vh = video.videoHeight || clip.height || Math.round((maxWidth * 9) / 16);
+        const scale = Math.min(1, maxWidth / Math.max(1, vw));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(64, Math.round(vw * scale));
+        canvas.height = Math.max(64, Math.round(vh * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return drawDataUrlToFrame(canvas.toDataURL('image/jpeg', 0.62), label);
+      } catch {
+        return null;
+      }
+    };
 
     const grabAt = (timeSec: number): Promise<SmartMontageFrame | null> =>
       new Promise((res) => {
-        const onSeeked = () => {
-          video.removeEventListener('seeked', onSeeked);
-          try {
-            const vw = video.videoWidth || clip.width || maxWidth;
-            const vh = video.videoHeight || clip.height || Math.round((maxWidth * 9) / 16);
-            const scale = Math.min(1, maxWidth / Math.max(1, vw));
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(64, Math.round(vw * scale));
-            canvas.height = Math.max(64, Math.round(vh * scale));
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-              res(null);
-              return;
-            }
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            res(drawDataUrlToFrame(canvas.toDataURL('image/jpeg', 0.62), `${timeSec.toFixed(1)}s`));
-          } catch {
-            res(null);
-          }
-        };
+        const targetTime = Math.max(0, Math.min(Math.max(0, clip.duration - 0.05), timeSec));
+        const label = `${targetTime.toFixed(1)}s`;
+        if (Math.abs(video.currentTime - targetTime) < 0.02 && video.readyState >= 2) {
+          requestAnimationFrame(() => res(grabCurrentFrame(label)));
+          return;
+        }
         const t = window.setTimeout(() => {
-          video.removeEventListener('seeked', onSeeked);
-          res(null);
+          res(video.readyState >= 2 ? grabCurrentFrame(label) : null);
         }, 2000);
         video.addEventListener(
           'seeked',
           () => {
             window.clearTimeout(t);
-            onSeeked();
+            res(grabCurrentFrame(label));
           },
           { once: true }
         );
         try {
-          video.currentTime = Math.max(0, Math.min(Math.max(0, clip.duration - 0.05), timeSec));
+          video.currentTime = targetTime;
         } catch {
           window.clearTimeout(t);
           res(null);

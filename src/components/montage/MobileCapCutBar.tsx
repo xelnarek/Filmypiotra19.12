@@ -56,7 +56,6 @@ export function MobileCapCutBar({
   onDuplicateSelected,
   onDeleteSelected
 }: MobileCapCutBarProps) {
-  // Exactly 6 balanced items so ALL fit crisply on 360px phones with zero cutoff
   const defaultActions: BarAction[] = [
     {
       id: 'smart',
@@ -169,19 +168,20 @@ export function MobileCapCutBar({
   const actions = hasSelectedClip ? clipActions : defaultActions;
 
   return (
-    <nav
-      aria-label={hasSelectedClip ? 'Narzędzia zaznaczonego klipu' : 'Narzędzia montażu'}
+    <div
+      role="toolbar"
+      aria-label={hasSelectedClip ? 'Narzędzia zaznaczonego klipu' : 'Narzędzia edytora'}
       data-testid="mobile-capcut-bar"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(62px+env(safe-area-inset-bottom))] bg-[#121418]/96 backdrop-blur-md border-t border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] pb-safe flex items-center"
+      className="lg:hidden shrink-0 studio-card bg-[#14171E] border border-white/[0.08] rounded-2xl px-1 py-1"
     >
       {hasSelectedClip ? (
-        <div className="w-full flex items-center gap-0.5 overflow-x-auto no-scrollbar snap-x snap-mandatory px-1.5">
+        <div className="w-full flex items-center gap-0.5 overflow-x-auto no-scrollbar snap-x snap-mandatory">
           {actions.map((action) => {
             const Icon = action.icon;
             const colorClass = action.danger
               ? 'text-rose-300 hover:text-rose-200'
               : action.active
-                ? 'text-[#2DD4DF] bg-[#00C2CB]/[0.12]'
+                ? 'text-[#2DD4DF] bg-[#00C2CB]/[0.14]'
                 : action.accent
                   ? 'text-[#2DD4DF] hover:text-white'
                   : 'text-[#B4BECC] hover:text-white';
@@ -190,16 +190,10 @@ export function MobileCapCutBar({
                 key={action.id}
                 type="button"
                 onClick={action.onClick}
-                className={`relative snap-start min-w-[58px] min-h-[48px] px-1.5 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${colorClass}`}
+                className={`relative snap-start min-w-[56px] min-h-[44px] px-1.5 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${colorClass}`}
               >
-                {action.active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0 left-1/2 -translate-x-1/2 w-5 h-[2px] rounded-full bg-[#2DD4DF]"
-                  />
-                )}
-                <Icon className="w-[18px] h-[18px] shrink-0" />
-                <span className="text-[11px] leading-none font-medium whitespace-nowrap">
+                <Icon className="w-[17px] h-[17px] shrink-0" />
+                <span className="text-[10.5px] leading-none font-medium whitespace-nowrap">
                   {action.label}
                 </span>
               </button>
@@ -207,11 +201,11 @@ export function MobileCapCutBar({
           })}
         </div>
       ) : (
-        <div className="w-full grid grid-cols-6 gap-0.5 px-1">
+        <div className="w-full grid grid-cols-6 gap-0.5">
           {actions.map((action) => {
             const Icon = action.icon;
             const colorClass = action.active
-              ? 'text-[#2DD4DF] bg-[#00C2CB]/[0.12]'
+              ? 'text-[#2DD4DF] bg-[#00C2CB]/[0.14]'
               : action.accent
                 ? 'text-[#2DD4DF] hover:text-white'
                 : 'text-[#B4BECC] hover:text-white';
@@ -220,15 +214,9 @@ export function MobileCapCutBar({
                 key={action.id}
                 type="button"
                 onClick={action.onClick}
-                className={`relative min-w-0 min-h-[48px] px-0.5 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer ${colorClass}`}
+                className={`relative min-w-0 min-h-[44px] px-0.5 rounded-xl flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer ${colorClass}`}
               >
-                {action.active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0 left-1/2 -translate-x-1/2 w-5 h-[2px] rounded-full bg-[#2DD4DF]"
-                  />
-                )}
-                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <Icon className="w-[17px] h-[17px] shrink-0" />
                 <span className="text-[10.5px] leading-none font-medium whitespace-nowrap truncate max-w-full">
                   {action.label}
                 </span>
@@ -237,6 +225,6 @@ export function MobileCapCutBar({
           })}
         </div>
       )}
-    </nav>
+    </div>
   );
 }

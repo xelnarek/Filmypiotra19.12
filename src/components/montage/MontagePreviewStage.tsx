@@ -20,8 +20,10 @@ import type {
 } from '../../types/project';
 import {
   computeItemFrameTransform,
+  computeKaraokeWordIndex,
   formatTimePrecise,
   formatTimeSimple,
+  getSubtitleStylePalette,
   wrapSubtitleLines
 } from '../../core/timelineEngine';
 
@@ -444,9 +446,17 @@ export function MontagePreviewStage({
               />
             )}
             {activeSubs.map((sub) => {
+              const palette = getSubtitleStylePalette(sub.style, sub.color, sub.backgroundColor);
+              const sizeRatio = Math.max(0.6, Math.min(2.2, (sub.fontSize || 22) / 22));
               const lines = wrapSubtitleLines(sub.text, aspectMode === '9:16' ? 24 : 40);
               const livePosY = subDrag && subDrag.subId === sub.id ? subDrag.posY : sub.positionY;
               const canDragSub = Boolean(onUpdateSubtitlePosition);
+              const subProgress =
+                (currentTime - sub.timelineStart) / Math.max(0.1, sub.duration);
+              const activeWordIdx =
+                sub.style === 'karaoke' ? computeKaraokeWordIndex(sub.text, subProgress) : -1;
+              let wordCursor = 0;
+
               return (
                 <div
                   key={sub.id}
@@ -502,22 +512,47 @@ export function MontagePreviewStage({
                       setSubDrag(null);
                     }}
                     title={canDragSub ? 'Przeciągnij w górę lub w dół, aby ustawić wysokość napisu' : undefined}
-                    className={`px-3 py-1.5 rounded-md text-center max-w-[92%] leading-snug font-semibold select-none ${
+                    className={`px-3 py-1.5 rounded-lg text-center max-w-[92%] leading-snug select-none ${
                       canDragSub ? 'pointer-events-auto cursor-ns-resize touch-none' : ''
-                    } ${
-                      subDrag?.subId === sub.id ? 'ring-2 ring-[#00C2CB]' : ''
-                    } ${
-                      sub.style === 'minimal'
-                        ? 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
-                        : sub.style === 'karaoke'
-                          ? 'bg-[#00C2CB] text-[#071618]'
-                          : 'bg-black/75 text-white'
-                    }`}
-                    style={{ fontSize: 'clamp(12px, 1.5vw, 18px)' }}
+                    } ${subDrag?.subId === sub.id ? 'ring-2 ring-[#00C2CB]' : ''}`}
+                    style={{
+                      fontSize: `calc(clamp(12px, 1.55vw, 19px) * ${sizeRatio.toFixed(2)})`,
+                      fontWeight: palette.fontWeight,
+                      color: palette.textColor,
+                      backgroundColor: palette.backgroundColor,
+                      textShadow: palette.textShadow,
+                      border: palette.borderColor ? `1px solid ${palette.borderColor}` : 'none'
+                    }}
                   >
-                    {lines.map((line, i) => (
-                      <div key={i}>{line}</div>
-                    ))}
+                    {sub.style === 'karaoke'
+                      ? lines.map((line, i) => {
+                          const words = line.split(/\s+/).filter(Boolean);
+                          return (
+                            <div key={i}>
+                              {words.map((word, wi) => {
+                                const idx = wordCursor++;
+                                const isActive = idx === activeWordIdx;
+                                const isPast = idx < activeWordIdx;
+                                return (
+                                  <span
+                                    key={`${i}_${wi}`}
+                                    style={{
+                                      color: isActive
+                                        ? palette.activeWordColor
+                                        : isPast
+                                          ? '#FFFFFF'
+                                          : palette.textColor
+                                    }}
+                                  >
+                                    {word}
+                                    {wi < words.length - 1 ? ' ' : ''}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          );
+                        })
+                      : lines.map((line, i) => <div key={i}>{line}</div>)}
                   </div>
                 </div>
               );

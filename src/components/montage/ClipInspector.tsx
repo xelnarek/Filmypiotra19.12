@@ -158,7 +158,7 @@ export function ClipInspector({
                 id="inspector-duration"
                 type="range"
                 min={0.5}
-                max={isImage ? 20 : Math.max(1, Number(((selectedClip.duration - selectedItem.sourceStart) / speed).toFixed(2)))}
+                max={isImage ? 120 : Math.max(1, Number(((selectedClip.duration - selectedItem.sourceStart) / speed).toFixed(2)))}
                 step={0.1}
                 value={selectedItem.duration}
                 onChange={(e) => {
@@ -304,7 +304,7 @@ export function ClipInspector({
               <input
                 type="range"
                 min={1}
-                max={2.2}
+                max={3}
                 step={0.05}
                 value={selectedItem.scale}
                 aria-label="Powiększenie kadru"
@@ -419,7 +419,7 @@ export function ClipInspector({
               <input
                 type="range"
                 min={0.2}
-                max={2}
+                max={4}
                 step={0.1}
                 value={selectedItem.transitionDuration}
                 onChange={(e) =>

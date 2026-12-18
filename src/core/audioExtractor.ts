@@ -1,10 +1,92 @@
 import type { ProjectState, SubtitleStyle, TextLayer } from '../types/project';
-import { roundTime } from './timelineEngine';
+import { getSubtitleStylePalette, roundTime } from './timelineEngine';
 
 export interface TranscribedSegmentInput {
   startSec: number;
   endSec: number;
   text: string;
+}
+
+export interface SpeechWindow {
+  startSec: number;
+  endSec: number;
+}
+
+/**
+ * Pure helper: detects active acoustic speech regions (seconds) from mono PCM samples
+ * so AI subtitles anchor to real spoken phrases rather than silent intros/outros.
+ */
+export function detectSpeechWindowsFromPcm(
+  samples: Float32Array,
+  sampleRate = 16000,
+  offsetSec = 0
+): SpeechWindow[] {
+  if (!samples || samples.length === 0 || sampleRate <= 0) return [];
+  const winSamples = Math.max(160, Math.round(sampleRate * 0.05)); // 50ms windows
+  const numFrames = Math.floor(samples.length / winSamples);
+  if (numFrames === 0) return [];
+
+  const energies: number[] = [];
+  for (let f = 0; f < numFrames; f++) {
+    let sumSq = 0;
+    const base = f * winSamples;
+    for (let i = 0; i < winSamples; i++) {
+      const s = samples[base + i];
+      sumSq += s * s;
+    }
+    energies.push(Math.sqrt(sumSq / winSamples));
+  }
+
+  const sorted = [...energies].sort((a, b) => a - b);
+  const noiseFloor = sorted[Math.floor(sorted.length * 0.2)] || 0;
+  const peak = sorted[sorted.length - 1] || 0;
+  if (peak < 0.004) return [];
+
+  const threshold = Math.max(0.01, Math.min(peak * 0.35, noiseFloor * 2.4 + 0.006));
+  const stepSec = winSamples / sampleRate;
+  const totalDur = samples.length / sampleRate;
+
+  const raw: SpeechWindow[] = [];
+  let inSpeech = false;
+  let startFrame = 0;
+
+  for (let f = 0; f < numFrames; f++) {
+    const active = energies[f] >= threshold;
+    if (active && !inSpeech) {
+      inSpeech = true;
+      startFrame = f;
+    } else if (!active && inSpeech) {
+      inSpeech = false;
+      raw.push({
+        startSec: startFrame * stepSec,
+        endSec: f * stepSec
+      });
+    }
+  }
+  if (inSpeech) {
+    raw.push({
+      startSec: startFrame * stepSec,
+      endSec: totalDur
+    });
+  }
+
+  // Merge brief breathing gaps (<0.42s), drop micro clicks (<0.14s), and pad edges slightly
+  const merged: SpeechWindow[] = [];
+  for (const w of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && w.startSec - prev.endSec <= 0.42) {
+      prev.endSec = w.endSec;
+    } else {
+      merged.push({ ...w });
+    }
+  }
+
+  return merged
+    .filter((w) => w.endSec - w.startSec >= 0.14)
+    .map((w) => ({
+      startSec: roundTime(offsetSec + Math.max(0, w.startSec - 0.08)),
+      endSec: roundTime(offsetSec + Math.min(totalDur, w.endSec + 0.1))
+    }));
 }
 
 /**
@@ -47,9 +129,14 @@ export function encodeMonoPcmToWavBlob(samples: Float32Array, sampleRate = 16000
 export function buildSubtitleLayersFromTranscription(
   segments: TranscribedSegmentInput[],
   maxDurationSec: number,
-  style: SubtitleStyle = 'cinematic'
+  style: SubtitleStyle = 'cinematic',
+  options?: { positionY?: number; fontSize?: number }
 ): TextLayer[] {
   const safeMax = Math.max(0.5, maxDurationSec || 600);
+  const palette = getSubtitleStylePalette(style);
+  const positionY = options?.positionY ?? 0.85;
+  const fontSize = options?.fontSize ?? 22;
+
   const cleaned = segments
     .map((s) => ({
       text: (s.text || '').trim().replace(/\s+/g, ' '),
@@ -64,7 +151,7 @@ export function buildSubtitleLayersFromTranscription(
     const seg = cleaned[i];
     const prevEnd = result.length > 0 ? result[result.length - 1].timelineStart + result[result.length - 1].duration : 0;
     const start = Math.max(prevEnd, seg.startSec);
-    const end = Math.min(safeMax, Math.max(start + 0.5, seg.endSec));
+    const end = Math.min(safeMax, Math.max(start + 0.45, seg.endSec));
     if (start >= safeMax) break;
 
     result.push({
@@ -73,10 +160,10 @@ export function buildSubtitleLayersFromTranscription(
       style,
       timelineStart: roundTime(start),
       duration: roundTime(end - start),
-      positionY: 0.85,
-      fontSize: 22,
-      color: style === 'karaoke' ? '#D5D8DE' : '#ffffff',
-      backgroundColor: style === 'minimal' ? 'rgba(11, 12, 14, 0.45)' : 'rgba(11, 12, 14, 0.78)'
+      positionY,
+      fontSize,
+      color: palette.textColor,
+      backgroundColor: palette.backgroundColor
     });
   }
   return result;
@@ -98,18 +185,21 @@ function blobToBase64(blob: Blob): Promise<string> {
 export interface ExtractedSpeechResult {
   audioBase64: string;
   mimeType: string;
+  offsetSec: number;
   durationSec: number;
   sourceCount: number;
+  speechWindows: SpeechWindow[];
 }
 
 /**
- * Extracts and mixes all audible video clips + voiceover/audio tracks from the timeline
- * into a compact 16 kHz mono WAV suitable for accurate Polish speech recognition.
+ * Extracts and mixes all audible video clips + voiceover/audio tracks across the entire timeline
+ * (split cleanly into chunks so arbitrarily long projects never hit payload or duration caps).
  */
-export async function extractTimelineSpeechAudio(
+export async function extractTimelineSpeechAudioChunks(
   project: ProjectState,
-  onStatus?: (label: string) => void
-): Promise<ExtractedSpeechResult> {
+  onStatus?: (label: string) => void,
+  chunkDurationSec = 240
+): Promise<{ chunks: ExtractedSpeechResult[]; totalDurationSec: number }> {
   if (typeof AudioContext === 'undefined' || typeof OfflineAudioContext === 'undefined') {
     throw new Error('Twoja przeglądarka nie obsługuje ekstrakcji ścieżki dźwiękowej WebAudio.');
   }
@@ -124,8 +214,7 @@ export async function extractTimelineSpeechAudio(
     (max, tr) => Math.max(max, tr.timelineStart + tr.duration),
     0
   );
-  // Cap extraction at 480s (8 min -> ~15 MB WAV) to keep request payload fast & reliable
-  const totalDuration = Math.min(480, Math.max(timelineDur, audioDur));
+  const totalDuration = Math.max(timelineDur, audioDur);
 
   if (totalDuration <= 0.2) {
     throw new Error('Dodaj najpierw film wideo z dźwiękiem lub nagranie audio na oś czasu.');
@@ -151,86 +240,206 @@ export async function extractTimelineSpeechAudio(
   };
 
   try {
-    const sampleRate = 16000;
-    const totalSamples = Math.max(sampleRate, Math.ceil(totalDuration * sampleRate));
-    const offline = new OfflineAudioContext(1, totalSamples, sampleRate);
-    let sourceCount = 0;
-
-    // 1. Mix audible video clips placed on the timeline
+    // Pre-decode all relevant audio sources once
+    const videoEntries: Array<{
+      item: (typeof sortedItems)[number];
+      buffer: AudioBuffer;
+    }> = [];
     for (const item of sortedItems) {
-      if (item.muted || item.timelineStart >= totalDuration) continue;
+      if (item.muted) continue;
       const clip = clipMap.get(item.clipId);
       if (!clip || clip.type !== 'video' || !clip.objectUrl) continue;
-
-      const audioBuf = await decodeFromUrl(clip.objectUrl);
-      if (!audioBuf) continue;
-
-      const src = offline.createBufferSource();
-      src.buffer = audioBuf;
-      src.playbackRate.value = Math.max(0.25, Math.min(4, item.speed || 1));
-
-      const gain = offline.createGain();
-      gain.gain.value = Math.max(0.1, Math.min(1.5, item.volume ?? 1));
-      src.connect(gain);
-      gain.connect(offline.destination);
-
-      const offset = Math.max(0, Math.min(audioBuf.duration - 0.05, item.sourceStart));
-      const maxSourceSpan = Math.min(
-        audioBuf.duration - offset,
-        item.duration * (item.speed || 1),
-        (totalDuration - item.timelineStart) * (item.speed || 1)
-      );
-      if (maxSourceSpan > 0.05) {
-        src.start(item.timelineStart, offset, maxSourceSpan);
-        sourceCount++;
-      }
+      const buf = await decodeFromUrl(clip.objectUrl);
+      if (buf) videoEntries.push({ item, buffer: buf });
     }
 
-    // 2. Mix voiceover tracks (and any unmuted audio track if video had no audio)
     const candidateAudioTracks = project.audioTracks.filter((tr) => !tr.muted && tr.objectUrl);
     const prioritizedTracks =
-      sourceCount > 0
+      videoEntries.length > 0
         ? candidateAudioTracks.filter((tr) => tr.trackType === 'voiceover')
         : candidateAudioTracks;
 
+    const audioEntries: Array<{
+      track: (typeof prioritizedTracks)[number];
+      buffer: AudioBuffer;
+    }> = [];
     for (const tr of prioritizedTracks) {
-      if (tr.timelineStart >= totalDuration) continue;
-      const audioBuf = await decodeFromUrl(tr.objectUrl);
-      if (!audioBuf) continue;
-
-      const src = offline.createBufferSource();
-      src.buffer = audioBuf;
-      const gain = offline.createGain();
-      gain.gain.value = Math.max(0.1, Math.min(1.5, tr.volume ?? 1));
-      src.connect(gain);
-      gain.connect(offline.destination);
-
-      const playDur = Math.min(audioBuf.duration, tr.duration, totalDuration - tr.timelineStart);
-      if (playDur > 0.05) {
-        src.start(tr.timelineStart, 0, playDur);
-        sourceCount++;
-      }
+      const buf = await decodeFromUrl(tr.objectUrl);
+      if (buf) audioEntries.push({ track: tr, buffer: buf });
     }
 
-    if (sourceCount === 0) {
+    if (videoEntries.length === 0 && audioEntries.length === 0) {
       throw new Error(
         'Brak ścieżki dźwiękowej w aktywnych filmach ani nagraniach audio. Upewnij się, że film ma dźwięk lub nagraj lektora.'
       );
     }
 
-    onStatus?.('Przygotowywanie próbki audio do rozpoznania mowy...');
-    const renderedBuffer = await offline.startRendering();
-    const channelData = renderedBuffer.getChannelData(0);
-    const wavBlob = encodeMonoPcmToWavBlob(channelData, sampleRate);
-    const audioBase64 = await blobToBase64(wavBlob);
+    const sampleRate = 16000;
+    const chunks: ExtractedSpeechResult[] = [];
+    const safeChunkLen = Math.max(30, chunkDurationSec);
+    const totalChunks = Math.ceil(totalDuration / safeChunkLen);
 
-    return {
-      audioBase64,
-      mimeType: 'audio/wav',
-      durationSec: totalDuration,
-      sourceCount
-    };
+    for (let c = 0; c < totalChunks; c++) {
+      const chunkStart = c * safeChunkLen;
+      const chunkEnd = Math.min(totalDuration, chunkStart + safeChunkLen);
+      const chunkDur = chunkEnd - chunkStart;
+      if (chunkDur <= 0.1) break;
+
+      onStatus?.(
+        totalChunks > 1
+          ? `Przygotowywanie audio (${c + 1}/${totalChunks})…`
+          : 'Przygotowywanie próbki audio do rozpoznania mowy...'
+      );
+
+      const totalSamples = Math.max(sampleRate / 2, Math.ceil(chunkDur * sampleRate));
+      const offline = new OfflineAudioContext(1, totalSamples, sampleRate);
+      let chunkSourceCount = 0;
+
+      for (const { item, buffer } of videoEntries) {
+        const itemEnd = item.timelineStart + item.duration;
+        if (itemEnd <= chunkStart || item.timelineStart >= chunkEnd) continue;
+
+        const overlapStart = Math.max(chunkStart, item.timelineStart);
+        const overlapEnd = Math.min(chunkEnd, itemEnd);
+        const overlapDur = overlapEnd - overlapStart;
+        if (overlapDur <= 0.05) continue;
+
+        const speed = Math.max(0.25, Math.min(4, item.speed || 1));
+        const offsetInSource = Math.max(
+          0,
+          item.sourceStart + (overlapStart - item.timelineStart) * speed
+        );
+        if (offsetInSource >= buffer.duration - 0.04) continue;
+
+        const src = offline.createBufferSource();
+        src.buffer = buffer;
+        src.playbackRate.value = speed;
+
+        const gain = offline.createGain();
+        gain.gain.value = Math.max(0.1, Math.min(1.5, item.volume ?? 1));
+        src.connect(gain);
+        gain.connect(offline.destination);
+
+        const maxSourceSpan = Math.min(buffer.duration - offsetInSource, overlapDur * speed);
+        if (maxSourceSpan > 0.05) {
+          src.start(overlapStart - chunkStart, offsetInSource, maxSourceSpan);
+          chunkSourceCount++;
+        }
+      }
+
+      for (const { track, buffer } of audioEntries) {
+        const trEnd = track.timelineStart + Math.min(buffer.duration, track.duration);
+        if (trEnd <= chunkStart || track.timelineStart >= chunkEnd) continue;
+
+        const overlapStart = Math.max(chunkStart, track.timelineStart);
+        const overlapEnd = Math.min(chunkEnd, trEnd);
+        const overlapDur = overlapEnd - overlapStart;
+        if (overlapDur <= 0.05) continue;
+
+        const offsetInSource = Math.max(0, overlapStart - track.timelineStart);
+        const playDur = Math.min(buffer.duration - offsetInSource, overlapDur);
+        if (playDur <= 0.05) continue;
+
+        const src = offline.createBufferSource();
+        src.buffer = buffer;
+        const gain = offline.createGain();
+        gain.gain.value = Math.max(0.1, Math.min(1.5, track.volume ?? 1));
+        src.connect(gain);
+        gain.connect(offline.destination);
+        src.start(overlapStart - chunkStart, offsetInSource, playDur);
+        chunkSourceCount++;
+      }
+
+      if (chunkSourceCount === 0) continue;
+
+      const renderedBuffer = await offline.startRendering();
+      const channelData = renderedBuffer.getChannelData(0);
+      const speechWindows = detectSpeechWindowsFromPcm(channelData, sampleRate, 0);
+      const wavBlob = encodeMonoPcmToWavBlob(channelData, sampleRate);
+      const audioBase64 = await blobToBase64(wavBlob);
+
+      chunks.push({
+        audioBase64,
+        mimeType: 'audio/wav',
+        offsetSec: roundTime(chunkStart),
+        durationSec: roundTime(chunkDur),
+        sourceCount: chunkSourceCount,
+        speechWindows
+      });
+    }
+
+    return { chunks, totalDurationSec: totalDuration };
   } finally {
     await decodeCtx.close().catch(() => {});
   }
+}
+
+export async function extractTimelineSpeechAudio(
+  project: ProjectState,
+  onStatus?: (label: string) => void
+): Promise<ExtractedSpeechResult> {
+  const { chunks } = await extractTimelineSpeechAudioChunks(project, onStatus, 240);
+  if (chunks.length === 0) {
+    throw new Error(
+      'Brak ścieżki dźwiękowej w aktywnych filmach ani nagraniach audio. Upewnij się, że film ma dźwięk lub nagraj lektora.'
+    );
+  }
+  return chunks[0];
+}
+
+/**
+ * End-to-end Polish subtitle transcription helper supporting arbitrarily long timelines
+ * by sending acoustic speech windows + audio chunks sequentially to /api/transcribe-subtitles.
+ */
+export async function transcribeProjectSubtitles(
+  project: ProjectState,
+  onStatus?: (label: string) => void
+): Promise<{ segments: TranscribedSegmentInput[]; totalDurationSec: number }> {
+  const { chunks, totalDurationSec } = await extractTimelineSpeechAudioChunks(project, onStatus, 240);
+  if (chunks.length === 0) {
+    return { segments: [], totalDurationSec };
+  }
+
+  const allSegments: TranscribedSegmentInput[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    onStatus?.(
+      chunks.length > 1
+        ? `Rozpoznaję polską mowę (fragment ${i + 1}/${chunks.length})…`
+        : 'Rozpoznaję polską mowę i synchronizuję czasy…'
+    );
+
+    const res = await fetch('/api/transcribe-subtitles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audioBase64: chunk.audioBase64,
+        mimeType: chunk.mimeType,
+        totalDurationSec: chunk.durationSec,
+        speechWindows: chunk.speechWindows
+      })
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload?.error || 'Nie udało się wygenerować polskich napisów AI.');
+    }
+
+    const segs = Array.isArray(payload?.segments) ? payload.segments : [];
+    for (const seg of segs) {
+      if (
+        seg &&
+        typeof seg.text === 'string' &&
+        Number.isFinite(seg.startSec) &&
+        Number.isFinite(seg.endSec)
+      ) {
+        allSegments.push({
+          startSec: roundTime(chunk.offsetSec + Number(seg.startSec)),
+          endSec: roundTime(chunk.offsetSec + Number(seg.endSec)),
+          text: seg.text
+        });
+      }
+    }
+  }
+
+  return { segments: allSegments, totalDurationSec };
 }

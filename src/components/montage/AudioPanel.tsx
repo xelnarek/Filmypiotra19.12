@@ -339,13 +339,13 @@ export function AudioPanel({
             <div className="flex items-center gap-1.5">
               <input
                 type="number"
-                min={60}
-                max={200}
+                min={40}
+                max={240}
                 value={bpm}
                 aria-label="Tempo BPM"
                 onChange={(e) => {
                   const val = parseInt(e.target.value, 10);
-                  if (Number.isFinite(val)) setBpm(Math.max(60, Math.min(200, val)));
+                  if (Number.isFinite(val)) setBpm(Math.max(40, Math.min(240, val)));
                 }}
                 inputMode="numeric"
                 className="w-20 h-8 px-2.5 rounded-lg bg-[#14161A] border border-white/[0.12] font-mono tabular-nums text-white text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:border-[#00C2CB] focus:outline-none"

@@ -8,6 +8,11 @@ import {
   AlertCircle,
   RefreshCw,
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
+  Star,
+  Music,
   Film,
   Image as ImageIcon,
   SlidersHorizontal
@@ -17,7 +22,8 @@ import type {
   MediaClip,
   ProjectState,
   SubtitleStyle,
-  TextLayer
+  TextLayer,
+  TransitionType
 } from '../../types/project';
 import {
   applySmartMontagePlan,
@@ -31,7 +37,7 @@ import {
 import { COLOR_GRADE_PRESETS, formatTimeSimple } from '../../core/timelineEngine';
 import {
   buildSubtitleLayersFromTranscription,
-  extractTimelineSpeechAudio
+  transcribeProjectSubtitles
 } from '../../core/audioExtractor';
 
 interface SmartMontageModalProps {
@@ -54,6 +60,22 @@ const SUBTITLE_STYLE_OPTIONS: Array<{ id: SubtitleStyle; label: string }> = [
   { id: 'karaoke', label: 'Karaoke' },
   { id: 'standard', label: 'Klasyczny' },
   { id: 'minimal', label: 'Minimalny' }
+];
+
+const QUICK_PROMPT_CHIPS = [
+  'Rolka 9:16 — szybkie cięcia i mocny start',
+  'Vlog / Podróż — naturalne kolory, płynne przejścia',
+  'Dynamiczny skrót — najlepsze momenty pod muzykę',
+  'Prezentacja — wyraźne karty rozdziałów i spokojne tempo'
+];
+
+const TRANSITION_CYCLE: TransitionType[] = [
+  'cut',
+  'dissolve',
+  'fade',
+  'light_leak',
+  'dip_black',
+  'dip_white'
 ];
 
 const TRANSITION_LABELS: Record<string, string> = {
@@ -81,10 +103,22 @@ export function SmartMontageModal({
   onApplyPlanProject
 }: SmartMontageModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
+  const prevClipIdsRef = useRef<Set<string>>(new Set());
+  const appliedPlanRef = useRef(false);
 
   const visualClips = useMemo(
     () => project.mediaLibrary.filter((c) => c.type === 'video' || c.type === 'image'),
     [project.mediaLibrary]
+  );
+
+  const musicTrack = useMemo(
+    () => project.audioTracks.find((t) => t.trackType === 'music' && !t.muted) || null,
+    [project.audioTracks]
+  );
+  const hasVoiceover = useMemo(
+    () => project.audioTracks.some((t) => t.trackType === 'voiceover' && !t.muted),
+    [project.audioTracks]
   );
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -97,6 +131,7 @@ export function SmartMontageModal({
   const [includeTransitions, setIncludeTransitions] = useState(true);
   const [includeCards, setIncludeCards] = useState(true);
   const [includeColor, setIncludeColor] = useState(true);
+  const [muteOriginalAudio, setMuteOriginalAudio] = useState(false);
   const [generateSubtitles, setGenerateSubtitles] = useState(true);
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>('cinematic');
 
@@ -115,13 +150,19 @@ export function SmartMontageModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [aiReady, setAiReady] = useState<boolean | null>(null);
 
+  // Initialize once per modal open (never reset user choices when importing clips inside modal)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    appliedPlanRef.current = false;
+
     setTargetAspect(project.settings.aspectRatio);
-    setSelectedIds((prev) => {
-      const stillValid = prev.filter((id) => visualClips.some((c) => c.id === id));
-      return stillValid.length > 0 ? stillValid : visualClips.map((c) => c.id);
-    });
+    setSelectedIds(visualClips.map((c) => c.id));
+    prevClipIdsRef.current = new Set(visualClips.map((c) => c.id));
     setErrorMsg('');
 
     let active = true;
@@ -137,6 +178,22 @@ export function SmartMontageModal({
       active = false;
     };
   }, [isOpen, project.settings.aspectRatio, visualClips]);
+
+  // Keep selectedIds synchronized when user imports new files while modal is open
+  useEffect(() => {
+    if (!isOpen) return;
+    const currentSet = new Set(visualClips.map((c) => c.id));
+    const newlyAdded = visualClips
+      .filter((c) => !prevClipIdsRef.current.has(c.id))
+      .map((c) => c.id);
+    prevClipIdsRef.current = currentSet;
+
+    setSelectedIds((prev) => {
+      const kept = prev.filter((id) => currentSet.has(id));
+      const merged = Array.from(new Set([...kept, ...newlyAdded]));
+      return merged.length > 0 ? merged : visualClips.map((c) => c.id);
+    });
+  }, [isOpen, visualClips]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -158,6 +215,55 @@ export function SmartMontageModal({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
+  const movePlannedClip = (index: number, delta: -1 | 1) => {
+    setPlan((prev) => {
+      if (!prev) return prev;
+      const target = index + delta;
+      if (target < 0 || target >= prev.clips.length) return prev;
+      const next = [...prev.clips];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return {
+        ...prev,
+        clips: next.map((c, idx) => ({
+          ...c,
+          transitionIn: idx === 0 ? 'cut' : c.transitionIn
+        }))
+      };
+    });
+  };
+
+  const removePlannedClip = (index: number) => {
+    setPlan((prev) => {
+      if (!prev || prev.clips.length <= 1) return prev;
+      const next = prev.clips.filter((_, idx) => idx !== index);
+      return {
+        ...prev,
+        clips: next.map((c, idx) => ({
+          ...c,
+          transitionIn: idx === 0 ? 'cut' : c.transitionIn
+        }))
+      };
+    });
+  };
+
+  const cyclePlannedTransition = (index: number) => {
+    if (index === 0) return;
+    setPlan((prev) => {
+      if (!prev) return prev;
+      const item = prev.clips[index];
+      if (!item) return prev;
+      const curIdx = TRANSITION_CYCLE.indexOf(item.transitionIn);
+      const nextTrans = TRANSITION_CYCLE[(curIdx + 1) % TRANSITION_CYCLE.length];
+      return {
+        ...prev,
+        clips: prev.clips.map((c, idx) =>
+          idx === index ? { ...c, transitionIn: nextTrans } : c
+        )
+      };
+    });
+  };
+
   const handleGenerate = async (withFeedback = false) => {
     if (chosenClips.length === 0) {
       setErrorMsg('Wybierz lub dodaj co najmniej jedno wideo albo zdjęcie.');
@@ -166,32 +272,74 @@ export function SmartMontageModal({
 
     setErrorMsg('');
     setIsBusy(true);
+    appliedPlanRef.current = false;
     try {
-      const limitedClips = chosenClips.slice(0, 16);
-      const payloadClips = [];
-      for (let i = 0; i < limitedClips.length; i++) {
-        const clip = limitedClips[i];
-        setBusyLabel(`Analiza klatek (${i + 1}/${limitedClips.length}): ${clip.name}`);
-        const frames = await extractClipKeyframes(clip, 384);
-        payloadClips.push({
-          id: clip.id,
-          name: clip.name,
-          type: clip.type === 'image' ? 'image' : 'video',
-          duration: clip.duration,
-          width: clip.width,
-          height: clip.height,
-          orientation: clip.orientation,
-          hasAudio: clip.hasAudio,
-          frames
-        });
-      }
+      const results = new Array(chosenClips.length);
+      let cursor = 0;
+      let doneCount = 0;
+      const workerCount = Math.min(3, chosenClips.length);
 
-      setBusyLabel('AI układa kolejność, cięcia, przejścia i kolory…');
+      const extractWorker = async () => {
+        while (cursor < chosenClips.length) {
+          const idx = cursor++;
+          const clip = chosenClips[idx];
+          setBusyLabel(`Analiza klatek (${doneCount + 1}/${chosenClips.length}): ${clip.name}`);
+          const frames = await extractClipKeyframes(clip, 360);
+          results[idx] = {
+            id: clip.id,
+            name: clip.name,
+            type: clip.type === 'image' ? 'image' : 'video',
+            duration: clip.duration,
+            width: clip.width,
+            height: clip.height,
+            orientation: clip.orientation,
+            aspectRatio: clip.aspectRatio,
+            hasAudio: clip.hasAudio,
+            isFavorite: clip.isFavorite,
+            frames
+          };
+          doneCount++;
+          setBusyLabel(`Przeanalizowano ${doneCount}/${chosenClips.length} materiałów…`);
+        }
+      };
+
+      await Promise.all(Array.from({ length: workerCount }, () => extractWorker()));
+
+      const currentTimeline =
+        project.timelineItems.length > 0
+          ? {
+              items: project.timelineItems.map((it) => ({
+                id: it.id,
+                clipId: it.clipId,
+                name: clipMap.get(it.clipId)?.name || it.clipId,
+                timelineStart: it.timelineStart,
+                duration: it.duration,
+                sourceStart: it.sourceStart,
+                sourceEnd: it.sourceEnd,
+                speed: it.speed,
+                volume: it.volume,
+                muted: it.muted,
+                scale: it.scale,
+                rotation: it.rotation,
+                fitMode: it.fitMode,
+                transitionIn: it.transitionIn,
+                transitionOut: it.transitionOut
+              })),
+              colorPreset: project.settings.colorPreset,
+              letterbox: project.settings.letterbox,
+              targetFps: project.settings.targetFps,
+              watermarkText: project.settings.watermarkText,
+              subtitleCount: project.textLayers.length
+            }
+          : undefined;
+
+      setBusyLabel('AI analizuje polecenia, historię, cięcia, karty, przejścia i kolory…');
       const res = await fetch('/api/smart-montage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          clips: payloadClips,
+          clips: results,
+          currentTimeline,
           prompt,
           pacing,
           targetAspectRatio: targetAspect,
@@ -201,8 +349,13 @@ export function SmartMontageModal({
           includeCards,
           includeTransitions,
           includeColor,
+          muteOriginalAudio,
           subtitleStyle,
-          hasMusicTrack: project.audioTracks.some((t) => t.trackType === 'music'),
+          hasMusicTrack: Boolean(musicTrack),
+          musicTrackName: musicTrack?.name,
+          musicBpm: musicTrack?.bpm,
+          musicDurationSec: musicTrack?.duration,
+          hasVoiceover,
           feedback: withFeedback ? feedback : undefined
         })
       });
@@ -212,7 +365,19 @@ export function SmartMontageModal({
         throw new Error(data.error || 'Nie udało się wygenerować planu montażu.');
       }
 
-      const validated = sanitizeSmartMontagePlan(data.plan, limitedClips, targetAspect);
+      const validated = sanitizeSmartMontagePlan(data.plan, chosenClips, targetAspect, {
+        targetDurationSec: targetDuration > 0 ? targetDuration : undefined,
+        forcedIntroText: introText,
+        forcedOutroText: outroText,
+        includeCards,
+        includeTransitions,
+        includeColor,
+        musicBpm: musicTrack?.bpm
+      });
+      if (muteOriginalAudio) {
+        validated.muteOriginalAudio = true;
+        validated.clips = validated.clips.map((c) => ({ ...c, muted: true }));
+      }
       setPlan(validated);
       setApplyToggles({
         applyOrderAndCuts: true,
@@ -240,46 +405,42 @@ export function SmartMontageModal({
     });
 
     if (!generateSubtitles || !hasSpeechClips || aiReady === false) {
-      onApplyPlanProject(nextProject);
+      if (!appliedPlanRef.current) {
+        onApplyPlanProject(nextProject);
+        appliedPlanRef.current = true;
+      }
       onClose();
       return;
     }
 
     setIsBusy(true);
     try {
-      setBusyLabel('Przygotowanie dźwięku do napisów AI…');
-      const extracted = await extractTimelineSpeechAudio(nextProject, setBusyLabel);
-      setBusyLabel('Generowanie polskich napisów AI…');
-      const res = await fetch('/api/transcribe-subtitles', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audioBase64: extracted.audioBase64,
-          mimeType: extracted.mimeType,
-          totalDurationSec: extracted.durationSec
-        })
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        segments?: Array<{ startSec: number; endSec: number; text: string }>;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || 'Nie udało się wygenerować napisów AI.');
-      }
+      const { segments, totalDurationSec } = await transcribeProjectSubtitles(
+        nextProject,
+        setBusyLabel
+      );
       const subs = buildSubtitleLayersFromTranscription(
-        data.segments || [],
-        extracted.durationSec,
+        segments,
+        totalDurationSec,
         plan.subtitleStyle || subtitleStyle
       );
-      onApplyPlanProject(nextProject, subs);
+      if (appliedPlanRef.current) {
+        // Montage was already applied on previous attempt; update with subtitles cleanly
+        onApplyPlanProject(project, subs);
+      } else {
+        onApplyPlanProject(nextProject, subs);
+        appliedPlanRef.current = true;
+      }
       onClose();
     } catch (err) {
-      // Apply the montage structure even if speech transcription hit a limit, and surface the subtitle note
-      onApplyPlanProject(nextProject);
+      if (!appliedPlanRef.current) {
+        onApplyPlanProject(nextProject);
+        appliedPlanRef.current = true;
+      }
       setErrorMsg(
         err instanceof Error
-          ? `Zastosowano montaż, ale napisy AI nie zostały dodane: ${err.message}`
-          : 'Zastosowano montaż bez napisów AI.'
+          ? `Zastosowano montaż na osi czasu, ale napisy AI nie zostały dodane: ${err.message}`
+          : 'Zastosowano montaż na osi czasu bez napisów AI.'
       );
     } finally {
       setIsBusy(false);
@@ -298,7 +459,7 @@ export function SmartMontageModal({
       }}
     >
       <div
-        className="w-full sm:max-w-2xl max-h-[92dvh] rounded-t-3xl sm:rounded-2xl bg-[#14161A] border border-white/[0.1] flex flex-col overflow-hidden shadow-2xl"
+        className="animate-sheet-up studio-card w-full sm:max-w-2xl max-h-[92dvh] rounded-t-3xl sm:rounded-2xl bg-[#14161A] border border-white/[0.1] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <input
@@ -327,8 +488,8 @@ export function SmartMontageModal({
             </h2>
             <p className="text-xs text-[#A9B3C1] mt-0.5">
               {step === 'setup'
-                ? 'Wybierz klipy i opisz efekt — AI ułoży kolejność, cięcia, przejścia, karty, kolory i napisy.'
-                : 'Sprawdź ułożenie ujęć i wybierz, które zmiany nałożyć na oś czasu (możesz cofnąć Ctrl+Z).'}
+                ? 'Wybierz klipy i kierunek — AI wybierze najlepsze fragmenty, przejścia, karty, kolor i napisy.'
+                : 'Sprawdź i dostosuj kolejność ujęć przed nałożeniem na oś czasu (możesz cofnąć Ctrl+Z).'}
             </p>
           </div>
           <button
@@ -343,7 +504,7 @@ export function SmartMontageModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-5 py-4 space-y-5 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll custom-scrollbar px-5 py-4 space-y-5 text-xs">
           {aiReady === false && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 flex items-start gap-2.5 text-amber-200">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -368,14 +529,31 @@ export function SmartMontageModal({
                   <span className="font-semibold text-white">
                     Materiały ({chosenClips.length}/{visualClips.length})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="h-8 px-3 rounded-lg bg-[#1D2026] hover:bg-[#262A32] text-[#2DD4DF] font-medium flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Dodaj pliki</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {visualClips.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedIds(
+                            chosenClips.length === visualClips.length
+                              ? []
+                              : visualClips.map((c) => c.id)
+                          )
+                        }
+                        className="h-8 px-2.5 rounded-lg bg-[#0B0C0E] hover:bg-[#1D2026] border border-white/[0.08] text-[#A9B3C1] hover:text-white font-medium cursor-pointer"
+                      >
+                        {chosenClips.length === visualClips.length ? 'Odznacz' : 'Wszystkie'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-8 px-3 rounded-lg bg-[#1D2026] hover:bg-[#262A32] text-[#2DD4DF] font-medium flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Dodaj pliki</span>
+                    </button>
+                  </div>
                 </div>
 
                 {visualClips.length === 0 ? (
@@ -391,7 +569,7 @@ export function SmartMontageModal({
                     </span>
                   </button>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto custom-scrollbar pr-0.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto studio-scroll custom-scrollbar pr-0.5">
                     {visualClips.map((clip) => {
                       const active = selectedIds.includes(clip.id);
                       return (
@@ -422,6 +600,9 @@ export function SmartMontageModal({
                             </div>
                           )}
                           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+                          {clip.isFavorite && (
+                            <Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300 absolute top-1.5 left-1.5" />
+                          )}
                           <div
                             className={`absolute top-1.5 right-1.5 w-5 h-5 rounded-md flex items-center justify-center ${
                               active ? 'bg-[#00C2CB] text-[#071618]' : 'bg-black/60 text-transparent border border-white/25'
@@ -442,8 +623,22 @@ export function SmartMontageModal({
                 )}
               </div>
 
-              {/* Creative Prompt */}
-              <div className="space-y-1.5">
+              {/* Music / Audio Context Notice */}
+              {musicTrack && (
+                <div className="rounded-xl bg-[#00C2CB]/10 border border-[#00C2CB]/25 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[#2DD4DF]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Music className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Muzyka na osi: <strong className="text-white">{musicTrack.name}</strong>
+                      {musicTrack.bpm ? ` (${musicTrack.bpm} BPM)` : ''}
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-[#A9B3C1] shrink-0">AI zsynchronizuje cięcia</span>
+                </div>
+              )}
+
+              {/* Creative Prompt + Quick Chips */}
+              <div className="space-y-2">
                 <label htmlFor="sm-prompt" className="font-semibold text-white block">
                   Jaki film chcesz uzyskać? (opcjonalnie)
                 </label>
@@ -452,9 +647,25 @@ export function SmartMontageModal({
                   rows={3}
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
-                  placeholder="np. Dynamiczny montaż ok. 30 s, żywe kolory, płynne przejścia, na końcu krótkie podsumowanie"
-                  className="w-full rounded-xl bg-[#0B0C0E] border border-white/[0.12] px-3 py-2.5 text-xs text-white placeholder:text-[#7B8696] focus:border-[#00C2CB] focus:outline-none resize-none"
+                  placeholder="np. Dynamiczny montaż ok. 30 s, żywe kolory, płynne przejścia i napisy"
+                  className="w-full rounded-xl bg-[#0B0C0E] border border-white/[0.12] px-3 py-2 text-xs text-white placeholder:text-[#7B8696] focus:border-[#00C2CB] focus:outline-none resize-none"
                 />
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_PROMPT_CHIPS.map((chipText) => (
+                    <button
+                      key={chipText}
+                      type="button"
+                      onClick={() =>
+                        setPrompt((prev) =>
+                          prev.trim() ? `${prev.trim()}. ${chipText}` : chipText
+                        )
+                      }
+                      className="px-2.5 h-7 rounded-lg bg-[#0B0C0E] hover:bg-[#1D2026] border border-white/[0.08] text-[11px] text-[#A9B3C1] hover:text-white transition-colors cursor-pointer"
+                    >
+                      + {chipText.split(' — ')[0]}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* Pacing & Format */}
@@ -499,21 +710,45 @@ export function SmartMontageModal({
                     </div>
                     <div className="space-y-1">
                       <label htmlFor="sm-dur" className="text-[#A9B3C1] font-medium block">
-                        Długość
+                        Długość (s, 0 = auto)
                       </label>
-                      <select
+                      <input
                         id="sm-dur"
+                        type="number"
+                        min={0}
+                        step={5}
+                        inputMode="numeric"
                         value={targetDuration}
-                        onChange={(e) => setTargetDuration(Number(e.target.value))}
-                        className="w-full h-9 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-white focus:border-[#00C2CB] focus:outline-none"
-                      >
-                        <option value={0}>Automatyczna</option>
-                        <option value={15}>Ok. 15 s</option>
-                        <option value={30}>Ok. 30 s</option>
-                        <option value={60}>Ok. 60 s</option>
-                        <option value={90}>Ok. 90 s</option>
-                      </select>
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          setTargetDuration(Number.isFinite(v) && v >= 0 ? v : 0);
+                        }}
+                        placeholder="0 = auto"
+                        className="w-full h-9 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.12] font-mono tabular-nums text-white focus:border-[#00C2CB] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      />
                     </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { val: 0, label: 'Auto' },
+                      { val: 15, label: '15s' },
+                      { val: 30, label: '30s' },
+                      { val: 60, label: '60s' },
+                      { val: 120, label: '2m' }
+                    ].map((preset) => (
+                      <button
+                        key={preset.val}
+                        type="button"
+                        onClick={() => setTargetDuration(preset.val)}
+                        className={`px-2 h-6 rounded text-[10px] font-mono cursor-pointer transition-colors ${
+                          targetDuration === preset.val
+                            ? 'bg-[#00C2CB]/20 text-[#2DD4DF] border border-[#00C2CB]/45'
+                            : 'bg-[#0B0C0E] text-[#A9B3C1] border border-white/[0.08] hover:text-white'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -557,9 +792,10 @@ export function SmartMontageModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {[
                     { checked: includeTransitions, set: setIncludeTransitions, label: 'Dobierz przejścia' },
-                    { checked: includeCards, set: setIncludeCards, label: 'Karty tekstowe (intro / outro)' },
+                    { checked: includeCards, set: setIncludeCards, label: 'Karty tekstowe i rozdziały' },
                     { checked: includeColor, set: setIncludeColor, label: 'Kolory i kadrowanie' },
-                    { checked: generateSubtitles, set: setGenerateSubtitles, label: 'Napisy AI z mowy (PL)' }
+                    { checked: generateSubtitles, set: setGenerateSubtitles, label: 'Napisy AI z mowy (PL)' },
+                    { checked: muteOriginalAudio, set: setMuteOriginalAudio, label: 'Wycisz dźwięk z klipów pod muzykę' }
                   ].map((opt) => (
                     <label
                       key={opt.label}
@@ -611,10 +847,28 @@ export function SmartMontageModal({
                     <span className="text-[#2DD4DF]">{formatTimeSimple(getSmartMontagePlannedDuration(plan))}</span>
                     <span aria-hidden="true">·</span>
                     <span>{COLOR_GRADE_PRESETS[plan.colorPreset]?.name || 'Naturalny'}</span>
+                    {plan.targetFps && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{plan.targetFps} FPS</span>
+                      </>
+                    )}
                     {plan.letterbox !== 'none' && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span>Pasy {plan.letterbox}</span>
+                      </>
+                    )}
+                    {plan.watermarkText && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Znak: {plan.watermarkText}</span>
+                      </>
+                    )}
+                    {plan.muteOriginalAudio && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Klipy wyciszone</span>
                       </>
                     )}
                   </div>
@@ -669,14 +923,14 @@ export function SmartMontageModal({
                   </div>
                 )}
 
-                {/* Planned clip sequence */}
+                {/* Planned clip sequence with quick reorder / transition / remove */}
                 <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
                   {plan.clips.map((item, idx) => {
                     const clip = clipMap.get(item.clipId);
                     const dur = (item.sourceEnd - item.sourceStart) / Math.max(0.25, item.speed || 1);
                     return (
-                      <div key={`${item.clipId}_${idx}`} className="py-2.5 flex items-center gap-3">
-                        <span className="w-6 text-center font-mono tabular-nums text-[#7B8696] shrink-0">
+                      <div key={`${item.clipId}_${idx}`} className="py-2.5 flex items-center gap-2.5">
+                        <span className="w-5 text-center font-mono tabular-nums text-[#7B8696] shrink-0">
                           {idx + 1}
                         </span>
                         <div className="w-12 h-8 rounded-md bg-[#1D2026] overflow-hidden shrink-0">
@@ -690,16 +944,66 @@ export function SmartMontageModal({
                           ) : null}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="font-medium text-white truncate">{clip?.name || item.clipId}</p>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="font-medium text-white truncate">{clip?.name || item.clipId}</p>
+                            {item.overlayText && applyToggles.applyCards && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#00C2CB]/15 text-[#2DD4DF] text-[10px] font-medium truncate max-w-[140px] shrink-0">
+                                {item.overlayText}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] font-mono tabular-nums text-[#A9B3C1] truncate">
                             {formatTimeSimple(item.sourceStart)}–{formatTimeSimple(item.sourceEnd)} ({dur.toFixed(1)} s)
                             {item.speed !== 1 ? ` · ${item.speed}x` : ''}
-                            {idx > 0 ? ` · ${TRANSITION_LABELS[item.transitionIn] || item.transitionIn}` : ''}
+                            {item.scale && item.scale !== 1 ? ` · ${item.scale.toFixed(1)}× zoom` : ''}
+                            {item.rotation ? ` · ${item.rotation}°` : ''}
+                            {item.muted ? ' · wyciszony' : item.volume !== undefined && item.volume !== 1 ? ` · ${Math.round(item.volume * 100)}%` : ''}
                             {KEN_BURNS_LABELS[item.kenBurns] ? ` · ${KEN_BURNS_LABELS[item.kenBurns]}` : ''}
                           </p>
                           {item.reason && (
                             <p className="text-[11px] text-[#7B8696] truncate mt-0.5">{item.reason}</p>
                           )}
+                        </div>
+
+                        {/* Interactive clip controls */}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => cyclePlannedTransition(idx)}
+                              title="Kliknij, aby zmienić przejście"
+                              className="h-7 px-2 rounded-md bg-[#0B0C0E] hover:bg-[#1D2026] border border-white/[0.08] text-[10px] text-[#2DD4DF] cursor-pointer whitespace-nowrap"
+                            >
+                              {TRANSITION_LABELS[item.transitionIn] || item.transitionIn}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => movePlannedClip(idx, -1)}
+                            aria-label={`Przesuń ujęcie ${idx + 1} wyżej`}
+                            className="w-7 h-7 rounded-md bg-[#0B0C0E] hover:bg-[#1D2026] text-[#A9B3C1] hover:text-white disabled:opacity-25 flex items-center justify-center cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === plan.clips.length - 1}
+                            onClick={() => movePlannedClip(idx, 1)}
+                            aria-label={`Przesuń ujęcie ${idx + 1} niżej`}
+                            className="w-7 h-7 rounded-md bg-[#0B0C0E] hover:bg-[#1D2026] text-[#A9B3C1] hover:text-white disabled:opacity-25 flex items-center justify-center cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={plan.clips.length <= 1}
+                            onClick={() => removePlannedClip(idx)}
+                            aria-label={`Usuń ujęcie ${idx + 1} z planu`}
+                            className="w-7 h-7 rounded-md bg-[#0B0C0E] hover:bg-rose-500/15 text-[#A9B3C1] hover:text-rose-300 disabled:opacity-25 flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     );
@@ -753,7 +1057,7 @@ export function SmartMontageModal({
                 className="h-10 px-5 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-4 h-4 stroke-[2.5]" />
-                <span>Zastosuj na osi</span>
+                <span>{appliedPlanRef.current ? 'Ponów napisy AI' : 'Zastosuj na osi'}</span>
               </button>
             </>
           ) : (

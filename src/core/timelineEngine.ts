@@ -11,6 +11,7 @@ import {
   type ProjectSequence,
   type ProjectSettings,
   type ProjectState,
+  type SubtitleStyle,
   type TextLayer,
   type TimelineItem,
   type TransitionType
@@ -1109,6 +1110,88 @@ export function wrapSubtitleLines(text: string, maxCharsPerLine = 38): string[] 
   return lines;
 }
 
+export interface SubtitleStylePalette {
+  backgroundColor: string;
+  textColor: string;
+  activeWordColor: string;
+  borderColor: string | null;
+  textShadow: string;
+  strokeColor: string | null;
+  fontWeight: number;
+}
+
+/**
+ * Shared visual tokens for subtitle styles across live Preview and Canvas Export.
+ */
+export function getSubtitleStylePalette(
+  style: SubtitleStyle,
+  customColor?: string,
+  customBackground?: string
+): SubtitleStylePalette {
+  if (style === 'minimal') {
+    return {
+      backgroundColor: 'transparent',
+      textColor: customColor || '#FFFFFF',
+      activeWordColor: '#2DD4DF',
+      borderColor: null,
+      textShadow: '0 2px 8px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.9)',
+      strokeColor: 'rgba(7, 8, 10, 0.88)',
+      fontWeight: 700
+    };
+  }
+  if (style === 'karaoke') {
+    return {
+      backgroundColor: customBackground || 'rgba(10, 12, 16, 0.84)',
+      textColor: customColor && customColor !== '#D5D8DE' ? customColor : '#E5E9F0',
+      activeWordColor: '#00E5EE',
+      borderColor: 'rgba(0, 194, 203, 0.55)',
+      textShadow: '0 1px 4px rgba(0,0,0,0.75)',
+      strokeColor: null,
+      fontWeight: 800
+    };
+  }
+  if (style === 'standard') {
+    return {
+      backgroundColor: customBackground || 'rgba(11, 12, 14, 0.82)',
+      textColor: customColor || '#FFFFFF',
+      activeWordColor: customColor || '#FFFFFF',
+      borderColor: null,
+      textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+      strokeColor: null,
+      fontWeight: 600
+    };
+  }
+  // 'cinematic'
+  return {
+    backgroundColor: customBackground || 'rgba(11, 12, 16, 0.76)',
+    textColor: customColor || '#FFFFFF',
+    activeWordColor: customColor || '#FFFFFF',
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    textShadow: '0 2px 6px rgba(0,0,0,0.85)',
+    strokeColor: null,
+    fontWeight: 700
+  };
+}
+
+/**
+ * Computes which word index is currently spoken within a subtitle cue based on progress (0..1).
+ * Weights slightly by word character length so longer Polish words hold focus naturally.
+ */
+export function computeKaraokeWordIndex(text: string, progress01: number): number {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 1) return 0;
+  const p = Math.max(0, Math.min(0.9999, Number.isFinite(progress01) ? progress01 : 0));
+  const weights = words.map((w) => Math.max(2, w.replace(/[.,!?;:„”"()…—-]/g, '').length) + 1.5);
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  const target = p * totalWeight;
+  let acc = 0;
+  for (let i = 0; i < weights.length; i++) {
+    acc += weights[i];
+    if (target < acc) return i;
+  }
+  return words.length - 1;
+}
+
 /**
  * Clones a sequence with independent IDs for timeline items, audio tracks, and text layers
  * so editing a 9:16 Reels version never mutates the original master sequence.
@@ -1236,7 +1319,7 @@ export function computeItemFrameTransform(
   itemProgress: number
 ): ItemFrameTransform {
   const progress = Math.max(0, Math.min(1, Number.isFinite(itemProgress) ? itemProgress : 0));
-  const userScale = Math.max(1, Math.min(2.5, Number(item?.scale) || 1));
+  const userScale = Math.max(1, Math.min(3.0, Number(item?.scale) || 1));
   const userPanX = Math.max(-0.5, Math.min(0.5, Number(item?.panX) || 0));
   const userPanY = Math.max(-0.5, Math.min(0.5, Number(item?.panY) || 0));
   const effectiveKenBurns: KenBurnsPreset =

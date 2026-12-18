@@ -3,8 +3,16 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { normalizeSegments } from './src/core/transcription.ts';
-import { sanitizeSmartMontagePlan, type SmartMontageClipInput } from './src/core/smartMontage.ts';
+import {
+  normalizeSegments,
+  splitPlainTranscriptIntoSegments,
+  type SpeechWindowHint
+} from './src/core/transcription.ts';
+import {
+  sanitizeSmartMontagePlan,
+  type SmartMontageClipInput,
+  type SmartMontageCurrentTimelineItem
+} from './src/core/smartMontage.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,29 +85,20 @@ async function runWithRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T
   throw lastError;
 }
 
-function splitPlainTranscriptIntoSegments(text: string, maxDur: number) {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return [];
-  const sentences = cleaned
-    .split(/(?<=[.!?…])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const chunks = sentences.length > 0 ? sentences : [cleaned];
-  const step = Math.max(1.2, maxDur / chunks.length);
-  let cursor = 0;
-  return chunks.map((chunk) => {
-    const startSec = Number(cursor.toFixed(2));
-    const endSec = Number(Math.min(maxDur, cursor + step).toFixed(2));
-    cursor += step;
-    return { startSec, endSec, text: chunk };
-  });
+function parseJsonArrayOutput(rawJson: string): unknown {
+  try {
+    return JSON.parse(rawJson);
+  } catch {
+    const match = rawJson.match(/\[[\s\S]*\]/);
+    return match ? JSON.parse(match[0]) : null;
+  }
 }
 
 async function createServer() {
   const app = express();
   app.set('trust proxy', true);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '32mb' }));
+  app.use(express.json({ limit: '200mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -110,7 +109,7 @@ async function createServer() {
       aiSubtitles: Boolean(process.env.GEMINI_API_KEY),
       smartMontage: Boolean(process.env.GEMINI_API_KEY),
       transcriptionModel: 'gemini-3.5-transcribe',
-      smartMontageModel: 'gemini-helium',
+      smartMontageModel: 'gemini-4-hydrogen',
       cloudSync: true
     });
   });
@@ -125,10 +124,11 @@ async function createServer() {
         return;
       }
 
-      const { audioBase64, mimeType, totalDurationSec } = req.body as {
+      const { audioBase64, mimeType, totalDurationSec, speechWindows } = req.body as {
         audioBase64?: string;
         mimeType?: string;
         totalDurationSec?: number;
+        speechWindows?: SpeechWindowHint[];
       };
 
       if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length < 32) {
@@ -144,8 +144,19 @@ async function createServer() {
         typeof totalDurationSec === 'number' && Number.isFinite(totalDurationSec) && totalDurationSec > 0
           ? totalDurationSec
           : 600;
+      const validSpeechWindows = Array.isArray(speechWindows)
+        ? speechWindows.filter(
+            (w) =>
+              w &&
+              typeof w.startSec === 'number' &&
+              typeof w.endSec === 'number' &&
+              Number.isFinite(w.startSec) &&
+              Number.isFinite(w.endSec) &&
+              w.endSec > w.startSec
+          )
+        : [];
 
-      // Primary transcription using gemini-3.5-transcribe (v1beta)
+      // 1. Primary verbatim Polish speech transcription using gemini-3.5-transcribe (v1beta)
       const audioAi = getAudioAiClient();
       const transcribeInteraction = await runWithRetry(() =>
         audioAi.interactions.create({
@@ -159,8 +170,10 @@ async function createServer() {
             {
               type: 'text',
               text:
-                `Dokładnie przepisz wyłącznie wypowiadane słowa w języku polskim z poprawkami ortograficznymi (ą, ć, ę, ł, ń, ó, ś, ź, ż). ` +
-                `Długość nagrania: ${maxDur.toFixed(2)} s. Jeśli w nagraniu nie ma mowy ludzkiej, zwróć pusty tekst.`
+                `Przepisz dokładnie słowo w słowo wyłącznie polską mowę z nagrania (długość ${maxDur.toFixed(2)} s). ` +
+                `Stosuj poprawną polską ortografię i wszystkie polskie znaki diakrytyczne (ą, ć, ę, ł, ń, ó, ś, ź, ż), ` +
+                `naturalną interpunkcję (kropki, przecinki, znaki zapytania, wykrzykniki) oraz czytelny zapis liczb i dat. ` +
+                `Pomiń opisy muzyki, szumy, odgłosy tła i nawiasy kwadratowe typu [muzyka]. Jeśli nie słychać ludzkiej mowy, zwróć pusty tekst.`
             }
           ],
           store: false
@@ -173,52 +186,102 @@ async function createServer() {
         return;
       }
 
-      // Align transcript into timed Polish subtitle segments using gemini-4-hydrogen
+      const windowsHint =
+        validSpeechWindows.length > 0
+          ? `Wykryte przedziały aktywnej mowy (w sekundach): ${validSpeechWindows
+              .slice(0, 80)
+              .map((w) => `${w.startSec.toFixed(2)}–${w.endSec.toFixed(2)}s`)
+              .join(', ')}.`
+          : 'Brak wykrytych okien ciszy — dopasuj czasy bezpośrednio ze ścieżki audio.';
+
+      const alignSchema = {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            startSec: { type: 'number', description: 'Dokładny czas rozpoczęcia wypowiedzi w sekundach.' },
+            endSec: { type: 'number', description: 'Dokładny czas zakończenia wypowiedzi w sekundach.' },
+            text: { type: 'string', description: 'Zwięzły tekst napisu po polsku (max 2 krótkie linie).' }
+          },
+          required: ['startSec', 'endSec', 'text']
+        }
+      };
+
+      // 2. Audio-grounded timestamp alignment using gemini-4-hydrogen listening to the audio + acoustic speech windows + transcript
       let parsed: unknown = null;
+      const ai = getAiClient();
       try {
-        const ai = getAiClient();
-        const alignInteraction = await runWithRetry(() =>
+        const audioAligned = await runWithRetry(() =>
           ai.interactions.create({
             model: 'gemini-4-hydrogen',
             system_instruction:
-              'Jesteś precyzyjnym edytorem polskich napisów filmowych. Podziel podaną transkrypcję na krótkie, naturalne segmenty napisów (1.2–4.5 s, max 2 krótkie linie tekstu) dopasowane proporcjonalnie do całkowitej długości nagrania. Zachowaj dokładnie oryginalne polskie słowa i znaki diakrytyczne.',
+              'Jesteś precyzyjnym edytorem i synchronizatorem polskich napisów filmowych. ' +
+              'Odsłuchaj załączone nagranie audio, użyj podanych przedziałów aktywnej mowy oraz zweryfikowanej transkrypcji, ' +
+              'i przypisz każdemu zdaniu/frazie dokładne znaczniki czasu startSec oraz endSec (w sekundach od początku pliku). ' +
+              'Zasady:\n' +
+              '- Nigdy nie umieszczaj napisów w momentach ciszy lub muzyki przed/po mowie (trzymaj się realnego głosu w audio).\n' +
+              '- Dziel wypowiedzi na naturalne, czytelne bloki po 1.2–4.2 s (max ok. 65 znaków na napis).\n' +
+              '- Zachowaj dokładnie polskie słowa i znaki diakrytyczne (ą, ć, ę, ł, ń, ó, ś, ź, ż) bez zmyślania nowych zdań.',
             input: [
               {
+                type: 'audio',
+                mime_type: safeMime,
+                data: audioBase64
+              },
+              {
                 type: 'text',
-                text: `Całkowita długość nagrania: ${maxDur.toFixed(2)} s.\nTranskrypcja:\n${transcriptText}`
+                text:
+                  `Całkowita długość fragmentu audio: ${maxDur.toFixed(2)} s.\n` +
+                  `${windowsHint}\n\n` +
+                  `Zweryfikowana transkrypcja do zsynchronizowania:\n${transcriptText}`
               }
             ],
+            generation_config: { thinking_level: 'low' },
             response_format: {
               type: 'text',
               mime_type: 'application/json',
-              schema: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    startSec: { type: 'number', description: 'Czas rozpoczęcia segmentu w sekundach.' },
-                    endSec: { type: 'number', description: 'Czas zakończenia segmentu w sekundach.' },
-                    text: { type: 'string', description: 'Tekst napisu po polsku.' }
-                  },
-                  required: ['startSec', 'endSec', 'text']
-                }
-              }
+              schema: alignSchema
             },
             store: false
           })
         );
-        const rawJson = alignInteraction.output_text?.trim() || '[]';
-        try {
-          parsed = JSON.parse(rawJson);
-        } catch {
-          const match = rawJson.match(/\[[\s\S]*\]/);
-          parsed = match ? JSON.parse(match[0]) : null;
-        }
+        parsed = parseJsonArrayOutput(audioAligned.output_text?.trim() || '[]');
       } catch {
-        parsed = null;
+        // Fallback: text + acoustic speech windows alignment if inline audio alignment is unavailable/too large
+        try {
+          const textAligned = await runWithRetry(() =>
+            ai.interactions.create({
+              model: 'gemini-4-hydrogen',
+              system_instruction:
+                'Jesteś precyzyjnym edytorem polskich napisów filmowych. Podziel podaną transkrypcję na zwięzłe segmenty (1.2–4.2 s, max ~65 znaków) i rozmieść je dokładnie wewnątrz podanych przedziałów aktywnej mowy. Zachowaj dokładnie polskie słowa i znaki diakrytyczne.',
+              input: [
+                {
+                  type: 'text',
+                  text:
+                    `Całkowita długość nagrania: ${maxDur.toFixed(2)} s.\n` +
+                    `${windowsHint}\n\nTranskrypcja:\n${transcriptText}`
+                }
+              ],
+              generation_config: { thinking_level: 'low' },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: alignSchema
+              },
+              store: false
+            })
+          );
+          parsed = parseJsonArrayOutput(textAligned.output_text?.trim() || '[]');
+        } catch {
+          parsed = null;
+        }
       }
 
-      const fallbackSegments = splitPlainTranscriptIntoSegments(transcriptText, maxDur);
+      const fallbackSegments = splitPlainTranscriptIntoSegments(
+        transcriptText,
+        maxDur,
+        validSpeechWindows
+      );
       const segments = normalizeSegments(
         Array.isArray(parsed) && parsed.length > 0 ? parsed : fallbackSegments,
         maxDur
@@ -260,6 +323,14 @@ async function createServer() {
 
       const body = req.body as {
         clips?: SmartMontageClipInput[];
+        currentTimeline?: {
+          items?: SmartMontageCurrentTimelineItem[];
+          colorPreset?: string;
+          letterbox?: string;
+          targetFps?: number;
+          watermarkText?: string;
+          subtitleCount?: number;
+        };
         prompt?: string;
         pacing?: string;
         targetAspectRatio?: string;
@@ -271,10 +342,15 @@ async function createServer() {
         includeColor?: boolean;
         subtitleStyle?: string;
         hasMusicTrack?: boolean;
+        musicTrackName?: string;
+        musicBpm?: number;
+        musicDurationSec?: number;
+        hasVoiceover?: boolean;
+        muteOriginalAudio?: boolean;
         feedback?: string;
       };
 
-      const rawClips = Array.isArray(body?.clips) ? body.clips.slice(0, 16) : [];
+      const rawClips = Array.isArray(body?.clips) ? body.clips : [];
       const validClips = rawClips.filter(
         (c) =>
           c &&
@@ -304,42 +380,79 @@ async function createServer() {
       > = [];
 
       const clipDescriptions = validClips.map((clip, idx) => {
-        const frames = Array.isArray(clip.frames) ? clip.frames.slice(0, 3) : [];
+        const frames = Array.isArray(clip.frames) ? clip.frames : [];
         return (
           `${idx + 1}. clipId="${clip.id}" | nazwa="${clip.name}" | typ=${clip.type} | ` +
           `długość=${Number(clip.duration).toFixed(2)}s | orientacja=${clip.orientation} ` +
-          `(${clip.width}x${clip.height}) | audio=${clip.hasAudio ? 'tak' : 'nie'} | klatki=${frames.length}`
+          `(${clip.width}x${clip.height}) | audio=${clip.hasAudio ? 'tak' : 'nie'}` +
+          `${clip.isFavorite ? ' | ULUBIONE' : ''} | klatki=${frames.length}`
         );
       });
+
+      const currentTimelineDesc =
+        body.currentTimeline?.items && body.currentTimeline.items.length > 0
+          ? [
+              '',
+              `Aktualny stan osi czasu (klipów: ${body.currentTimeline.items.length}, napisów: ${body.currentTimeline.subtitleCount ?? 0}, ` +
+                `kolor=${body.currentTimeline.colorPreset || 'none'}, pasy=${body.currentTimeline.letterbox || 'none'}, ` +
+                `fps=${body.currentTimeline.targetFps || 30}${body.currentTimeline.watermarkText ? `, znak="${body.currentTimeline.watermarkText}"` : ''}):`,
+              ...body.currentTimeline.items.map(
+                (it, i) =>
+                  `  #${i + 1} clipId="${it.clipId}" (${it.name}) | ${it.timelineStart.toFixed(1)}–${(it.timelineStart + it.duration).toFixed(1)}s | ` +
+                  `źródło=${it.sourceStart.toFixed(1)}–${it.sourceEnd.toFixed(1)}s | speed=${it.speed}x | vol=${Math.round(it.volume * 100)}%${it.muted ? ' (wyciszony)' : ''} | ` +
+                  `scale=${it.scale}x | rot=${it.rotation}° | fit=${it.fitMode} | in=${it.transitionIn} | out=${it.transitionOut}`
+              )
+            ]
+          : [];
+
+      const orientations = new Set(validClips.map((c) => c.orientation));
+      const mixedOrientations = orientations.size > 1;
 
       const instructions = [
         'Lista dostępnych klipów:',
         ...clipDescriptions,
+        ...currentTimelineDesc,
         '',
         `Docelowe proporcje: ${fallbackAspect}`,
+        mixedOrientations
+          ? 'Uwaga: materiały mają różne orientacje — jeśli pasuje estetycznie, rozważ fitMode="blur" lub "fill".'
+          : '',
         `Preferowane tempo: ${body.pacing || 'balanced'}`,
         body.targetDurationSec ? `Docelowa długość filmu: ok. ${Math.round(body.targetDurationSec)} s` : '',
-        body.hasMusicTrack ? 'W projekcie jest dodana ścieżka muzyczna.' : '',
-        body.introText?.trim() ? `Tekst karty początkowej od użytkownika: "${body.introText.trim()}"` : '',
-        body.outroText?.trim() ? `Tekst karty końcowej od użytkownika: "${body.outroText.trim()}"` : '',
-        body.includeCards === false ? 'Nie dodawaj kart początkowych ani końcowych.' : 'Karty początkowe/końcowe dodaj tylko gdy użytkownik o nie poprosił lub gdy wyraźnie wzmacniają montaż (krótkie, neutralne, bez słów weselnych/tematycznych nieobecnych w opisie).',
-        body.includeTransitions === false ? 'Ustaw transitionIn="cut" dla wszystkich klipów.' : 'Dobierz estetyczne przejścia między ujęciami (pierwszy klip zawsze "cut").',
-        body.includeColor === false ? 'Ustaw colorPreset="none" i letterbox="none".' : 'Dobierz spójny colorPreset i letterbox do nastroju opisu i obrazów.',
+        body.hasMusicTrack
+          ? `W projekcie jest podkład muzyczny${body.musicTrackName ? ` ("${body.musicTrackName}")` : ''}${body.musicBpm ? `, tempo ok. ${Math.round(body.musicBpm)} BPM` : ''}${body.musicDurationSec ? `, długość ${Math.round(body.musicDurationSec)}s` : ''}.`
+          : '',
+        body.hasVoiceover ? 'W projekcie jest nagrana ścieżka lektora.' : '',
+        body.muteOriginalAudio ? 'Użytkownik wyraźnie zaznaczył: wycisz oryginalny dźwięk z klipów wideo pod muzykę.' : '',
+        body.introText?.trim() ? `WYMAGANY tekst karty początkowej od użytkownika: "${body.introText.trim()}"` : '',
+        body.outroText?.trim() ? `WYMAGANY tekst karty końcowej od użytkownika: "${body.outroText.trim()}"` : '',
+        body.includeCards === false
+          ? 'Nie dodawaj kart początkowych, końcowych ani overlayText na ujęciach.'
+          : 'Karty introCard/outroCard oraz napisy na ujęciach (overlayText z overlayPosition: top/center/bottom, overlayStyle, overlayColor) dodawaj wtedy, gdy użytkownik o nie prosi lub wyraźnie buduje to narrację. Zero wymyślonych tematów nieobecnych w poleceniu.',
+        body.includeTransitions === false
+          ? 'Ustaw transitionIn="cut" i transitionOut="cut" dla wszystkich klipów.'
+          : 'Dobierz przemyślane przejścia (pierwszy klip transitionIn="cut"; możesz też ustawić transitionOut na końcu klipu, np. dip_black lub fade na finale).',
+        body.includeColor === false
+          ? 'Ustaw colorPreset="none" i letterbox="none".'
+          : 'Dobierz spójny colorPreset, colorAdjustments (brightness/contrast/saturation/warmth/vignette/glow) oraz letterbox do polecenia użytkownika i analizowanych klatek.',
         body.subtitleStyle ? `Preferowany styl napisów: ${body.subtitleStyle}` : '',
-        body.prompt?.trim() ? `Opis i wytyczne użytkownika: ${body.prompt.trim()}` : 'Brak dodatkowego opisu — ułóż spójny, atrakcyjny, uniwersalny montaż na podstawie klatek.',
-        body.feedback?.trim() ? `Poprawka użytkownika do poprzedniej wersji: ${body.feedback.trim()}` : ''
+        body.prompt?.trim()
+          ? `POLECENIE UŻYTKOWNIKA (PRIORYTETOWE DO WYKONANIA): ${body.prompt.trim()}`
+          : 'Brak dodatkowego opisu — ułóż spójny, profesjonalny, uniwersalny montaż na podstawie klatek.',
+        body.feedback?.trim() ? `POPRAWKA UŻYTKOWNIKA DO POPRZEDNIEJ WERSJI (ZASTOSUJ DOKŁADNIE): ${body.feedback.trim()}` : ''
       ]
         .filter(Boolean)
         .join('\n');
 
       contentBlocks.push({ type: 'text', text: instructions });
 
-      // Attach lightweight JPEG keyframes (max ~24 images total across clips)
+      // Attach lightweight JPEG keyframes across clips (up to 48 frames so large projects get real visual coverage)
+      const perClipLimit = validClips.length <= 8 ? 3 : validClips.length <= 20 ? 2 : 1;
       let attached = 0;
       for (const clip of validClips) {
-        const frames = Array.isArray(clip.frames) ? clip.frames.slice(0, 2) : [];
+        const frames = Array.isArray(clip.frames) ? clip.frames.slice(0, perClipLimit) : [];
         for (const frame of frames) {
-          if (attached >= 20) break;
+          if (attached >= 48) break;
           if (
             frame &&
             typeof frame.dataBase64 === 'string' &&
@@ -366,18 +479,24 @@ async function createServer() {
       const ai = getAiClient();
       const interaction = await runWithRetry(() =>
         ai.interactions.create({
-          model: 'gemini-helium',
+          model: 'gemini-4-hydrogen',
           system_instruction:
-            'Jesteś doświadczonym montażystą wideo w aplikacji Kapi-Studio. Analizujesz przekazane klatki i metadane klipów oraz opis użytkownika, aby ułożyć gotowy, spójny plan montażu w formacie JSON. Używaj wyłącznie przekazanych wartości clipId. Nie wymyślaj nazw ani motywów, których nie ma w opisie lub klatkach. Pierwszy klip musi mieć transitionIn="cut". Pisz krótkie podsumowanie (summary) i uzasadnienia (reason) po polsku. Pamiętaj: dla zdjęć speed=1 i ustaw sensowny kenBurns (zoom_in, zoom_out, pan_left, pan_right).',
+            'Jesteś mistrzem montażu i reżyserem w Kapi-Studio. Analizujesz przekazane klatki, metadane klipów oraz ewentualny aktualny stan osi czasu i tworzysz kompletny, wykonywalny plan montażu w JSON.\n' +
+            'Zasady bezwzględnego wykonywania poleceń:\n' +
+            '1. KRYTYCZNE: Każde konkretne polecenie użytkownika z pola POLECENIE lub POPRAWKA wykonaj co do joty! Jeśli użytkownik prosi o przyspieszenie (speed np. 1.5–4x), slow-motion (0.25–0.75x), przybliżenie (scale 1.1–3.0x), obrót (rotation 90/180/270), wyciszenie lub podgłośnienie ujęcia (muted / volume 0–1.5), napis na konkretnym miejscu (overlayText + overlayPosition top/center/bottom + overlayColor + overlayStyle), pasy kinowe (letterbox 2.39:1 / 1.85:1), znak wodny (watermarkText), 60 FPS (targetFps), zmianę tylko wybranego klipu z aktualnej osi czasu lub konkretny wygląd (np. czarno-biały = saturation: 0 / moody_noir, cieplej = warmth > 0, winieta = vignette > 0) — ustaw dokładnie te pola w JSON.\n' +
+            '2. Jeśli przekazano aktualny stan osi czasu i użytkownik prosi o zmodyfikowanie obecnego montażu (np. „przyspiesz drugie ujęcie”, „dodaj przejścia”, „zrób cieplejsze kolory”), zachowaj sensowną strukturę dotychczasowych ujęć i zmień wskazane parametry zamiast niszczyć gotową pracę.\n' +
+            '3. Buduj mocny łuk narracyjny przy nowym montażu: najlepsze otwarcie, zróżnicowany rytm (przycinaj martwe początki i końcówki przez sourceStart/sourceEnd), dopasowanie cięć do BPM jeśli jest muzyka, priorytet dla ULUBIONYCH klipów.\n' +
+            '4. Dla zdjęć zawsze speed=1 i ustaw kenBurns (zoom_in, zoom_out, pan_left, pan_right). Dla wideo speed może wynosić 0.25–4.0, a kenBurns może dodać subtelny ruch kamery jeśli pasuje. Pierwszy klip zawsze transitionIn="cut".\n' +
+            '5. Używaj wyłącznie przekazanych clipId. Pisz summary i reason rzeczowo po polsku, opisując konkretnie wykonane zmiany.',
           input: contentBlocks,
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: 'high' },
           response_format: {
             type: 'text',
             mime_type: 'application/json',
             schema: {
               type: 'object',
               properties: {
-                summary: { type: 'string', description: 'Krótkie polskie podsumowanie planu montażu.' },
+                summary: { type: 'string', description: 'Rzeczowe polskie podsumowanie planu i wykonanych poleceń.' },
                 aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3'] },
                 fitMode: { type: 'string', enum: ['fit', 'fill', 'blur'] },
                 letterbox: { type: 'string', enum: ['none', '1.85:1', '2.39:1'] },
@@ -394,7 +513,22 @@ async function createServer() {
                     'vibrant_pop'
                   ]
                 },
+                colorAdjustments: {
+                  type: 'object',
+                  properties: {
+                    brightness: { type: 'number' },
+                    contrast: { type: 'number' },
+                    saturation: { type: 'number' },
+                    warmth: { type: 'number' },
+                    vignette: { type: 'number' },
+                    glow: { type: 'number' }
+                  }
+                },
                 subtitleStyle: { type: 'string', enum: ['standard', 'cinematic', 'karaoke', 'minimal'] },
+                targetFps: { type: 'number', enum: [24, 30, 60] },
+                watermarkText: { type: 'string' },
+                audioDucking: { type: 'boolean' },
+                muteOriginalAudio: { type: 'boolean' },
                 introCard: {
                   type: 'object',
                   properties: {
@@ -432,7 +566,15 @@ async function createServer() {
                       sourceStart: { type: 'number' },
                       sourceEnd: { type: 'number' },
                       speed: { type: 'number' },
+                      volume: { type: 'number' },
+                      scale: { type: 'number' },
+                      rotation: { type: 'number', enum: [0, 90, 180, 270] },
+                      fitMode: { type: 'string', enum: ['fit', 'fill', 'blur'] },
                       transitionIn: {
+                        type: 'string',
+                        enum: ['cut', 'fade', 'dissolve', 'dip_black', 'dip_white', 'light_leak']
+                      },
+                      transitionOut: {
                         type: 'string',
                         enum: ['cut', 'fade', 'dissolve', 'dip_black', 'dip_white', 'light_leak']
                       },
@@ -441,6 +583,22 @@ async function createServer() {
                         type: 'string',
                         enum: ['none', 'zoom_in', 'zoom_out', 'pan_left', 'pan_right']
                       },
+                      muted: { type: 'boolean' },
+                      colorAdjustments: {
+                        type: 'object',
+                        properties: {
+                          brightness: { type: 'number' },
+                          contrast: { type: 'number' },
+                          saturation: { type: 'number' },
+                          warmth: { type: 'number' },
+                          vignette: { type: 'number' },
+                          glow: { type: 'number' }
+                        }
+                      },
+                      overlayText: { type: 'string' },
+                      overlayPosition: { type: 'string', enum: ['top', 'center', 'bottom'] },
+                      overlayStyle: { type: 'string', enum: ['standard', 'cinematic', 'karaoke', 'minimal'] },
+                      overlayColor: { type: 'string' },
                       reason: { type: 'string' }
                     },
                     required: ['clipId', 'sourceStart', 'sourceEnd', 'speed', 'transitionIn', 'transitionDuration', 'kenBurns']
@@ -480,7 +638,15 @@ async function createServer() {
         return;
       }
 
-      const plan = sanitizeSmartMontagePlan(parsed, validClips, fallbackAspect);
+      const plan = sanitizeSmartMontagePlan(parsed, validClips, fallbackAspect, {
+        targetDurationSec: body.targetDurationSec,
+        forcedIntroText: body.introText,
+        forcedOutroText: body.outroText,
+        includeCards: body.includeCards,
+        includeTransitions: body.includeTransitions,
+        includeColor: body.includeColor,
+        musicBpm: body.musicBpm
+      });
       res.json({ plan });
     } catch (err: unknown) {
       const status = getErrorStatus(err) || 500;

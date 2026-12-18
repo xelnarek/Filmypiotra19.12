@@ -107,7 +107,7 @@ export function SaveDestinationModal({
       }}
     >
       <div
-        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[#14161A] border border-white/[0.1] overflow-hidden shadow-2xl"
+        className="animate-sheet-up studio-card w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[#14161A] border border-white/[0.1] overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden pt-2.5 flex justify-center">

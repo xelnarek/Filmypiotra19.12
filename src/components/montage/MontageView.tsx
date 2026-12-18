@@ -923,7 +923,7 @@ export function MontageView({
               role="dialog"
               aria-modal="false"
               aria-label="Panel narzędzia"
-              className="animate-sheet-up fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom))] z-45 max-h-[54dvh] rounded-t-2xl bg-[#13151A] border-t border-white/[0.12] shadow-[0_-16px_44px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col overflow-hidden"
+              className="animate-sheet-up fixed inset-x-2 bottom-[calc(114px+env(safe-area-inset-bottom))] z-45 max-h-[50dvh] rounded-2xl bg-[#14171E] border border-white/[0.12] shadow-[0_-16px_44px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col overflow-hidden"
             >
               <div className="px-4 py-2 border-b border-white/[0.08] flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">

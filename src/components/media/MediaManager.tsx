@@ -133,7 +133,7 @@ export function MediaManager({
 
   return (
     <div
-      className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-[#0B0C0E]"
+      className="flex-1 min-h-0 overflow-y-auto studio-scroll custom-scrollbar bg-[#0B0C0E]"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragOver(true);

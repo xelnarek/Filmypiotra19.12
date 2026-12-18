@@ -61,13 +61,13 @@ test('sanitizeSmartMontagePlan filters unknown clipIds and clamps invalid timing
   assert.equal(plan.colorPreset, 'teal_orange');
   assert.equal(plan.subtitleStyle, 'karaoke');
   assert.equal(plan.introCard.enabled, true);
-  assert.equal(plan.introCard.duration, 6);
+  assert.equal(plan.introCard.duration, 15);
   assert.equal(plan.outroCard.enabled, false);
   assert.equal(plan.clips.length, 2);
   assert.equal(plan.clips[0].clipId, 'v1');
   assert.equal(plan.clips[0].sourceStart, 0);
   assert.equal(plan.clips[0].sourceEnd, 8);
-  assert.equal(plan.clips[0].speed, 2);
+  assert.equal(plan.clips[0].speed, 4);
   assert.equal(plan.clips[0].transitionIn, 'cut'); // first clip never fades from black
   assert.equal(plan.clips[1].clipId, 'img1');
   assert.equal(plan.clips[1].speed, 1); // images always 1x
@@ -134,3 +134,173 @@ test('applySmartMontagePlan builds resequenced timeline with cards and color pre
   assert.equal(next.settings.letterbox, '1.85:1');
   assert.equal(getSmartMontagePlannedDuration(plan), 7);
 });
+
+test('sanitizeSmartMontagePlan enforces targetDurationSec, forced intro/outro cards, and overlayText layers', () => {
+  const project = createEmptyProject();
+  const c1 = makeClip({ id: 'v1', type: 'video', duration: 25 });
+  const c2 = makeClip({ id: 'v2', type: 'video', duration: 25 });
+  const seeded = { ...project, mediaLibrary: [c1, c2] };
+
+  const plan = sanitizeSmartMontagePlan(
+    {
+      summary: 'Dynamiczny skrót',
+      aspectRatio: '9:16',
+      fitMode: 'fill',
+      letterbox: 'none',
+      colorPreset: 'vibrant_pop',
+      subtitleStyle: 'cinematic',
+      muteOriginalAudio: true,
+      introCard: { enabled: false, text: '', duration: 2, animation: 'fade_in' },
+      outroCard: { enabled: false, text: '', duration: 2, animation: 'fade_in' },
+      clips: [
+        { clipId: 'v1', sourceStart: 0, sourceEnd: 20, speed: 1, transitionIn: 'cut', overlayText: 'Scena 1' },
+        { clipId: 'v2', sourceStart: 0, sourceEnd: 20, speed: 1, transitionIn: 'light_leak' }
+      ]
+    },
+    [c1, c2],
+    '9:16',
+    {
+      targetDurationSec: 12,
+      forcedIntroText: 'Początek wyprawy',
+      forcedOutroText: 'Koniec',
+      includeCards: true
+    }
+  );
+
+  assert.equal(plan.introCard.enabled, true);
+  assert.equal(plan.introCard.text, 'Początek wyprawy');
+  assert.equal(plan.outroCard.enabled, true);
+  assert.equal(plan.outroCard.text, 'Koniec');
+  const plannedDur = getSmartMontagePlannedDuration(plan);
+  assert.ok(plannedDur >= 10 && plannedDur <= 14, `Expected ~12s, got ${plannedDur}`);
+
+  const next = applySmartMontagePlan(seeded, plan, {
+    applyOrderAndCuts: true,
+    applyTransitions: true,
+    applyCards: true,
+    applyColorAndFormat: true
+  });
+  assert.equal(next.timelineItems[0].muted, true);
+  assert.equal(next.textLayers.length, 1);
+  assert.equal(next.textLayers[0].text, 'Scena 1');
+});
+
+test('applySmartMontagePlan applies rich per-clip & global commands while preserving spoken subtitles', () => {
+  const project = createEmptyProject();
+  const v1 = makeClip({ id: 'v1', type: 'video', duration: 15 });
+  const img1 = makeClip({ id: 'img1', type: 'image', duration: 4 });
+  const spokenSubtitle = {
+    id: 'ai_sub_1',
+    text: 'To są prawdziwe napisy z mowy',
+    style: 'karaoke' as const,
+    timelineStart: 0.4,
+    duration: 2.1,
+    positionY: 0.85,
+    fontSize: 24,
+    color: '#FFFFFF',
+    backgroundColor: 'rgba(11, 13, 18, 0.72)'
+  };
+  const oldAiCard = {
+    id: 'tl_ai_card_old',
+    text: 'Stara karta',
+    style: 'cinematic' as const,
+    timelineStart: 0,
+    duration: 2,
+    positionY: 0.2,
+    fontSize: 30,
+    color: '#FFFFFF',
+    backgroundColor: 'rgba(0,0,0,0.7)'
+  };
+  const seeded = {
+    ...project,
+    mediaLibrary: [v1, img1],
+    textLayers: [spokenSubtitle, oldAiCard]
+  };
+
+  const plan = sanitizeSmartMontagePlan(
+    {
+      summary: 'Zoom, obrót, 60 FPS i napis u góry',
+      aspectRatio: '16:9',
+      fitMode: 'fit',
+      letterbox: '2.39:1',
+      colorPreset: 'cinematic_warm',
+      colorAdjustments: { vignette: 45, saturation: 135 },
+      subtitleStyle: 'cinematic',
+      targetFps: 60,
+      watermarkText: '@KapiStudio',
+      audioDucking: true,
+      introCard: { enabled: false, text: '', duration: 2, animation: 'fade_in' },
+      outroCard: { enabled: false, text: '', duration: 2, animation: 'fade_in' },
+      clips: [
+        {
+          clipId: 'v1',
+          sourceStart: 0,
+          sourceEnd: 9,
+          speed: 3,
+          volume: 1.4,
+          scale: 2.6,
+          rotation: 90,
+          fitMode: 'blur',
+          transitionIn: 'cut',
+          transitionOut: 'dip_black',
+          transitionDuration: 0.6,
+          kenBurns: 'zoom_in',
+          colorAdjustments: { contrast: 125 },
+          overlayText: 'Rozdział 1',
+          overlayPosition: 'top',
+          overlayStyle: 'karaoke',
+          overlayColor: '#00C2CB'
+        },
+        {
+          clipId: 'img1',
+          sourceStart: 0,
+          sourceEnd: 35,
+          speed: 1,
+          transitionIn: 'dissolve',
+          transitionDuration: 0.5,
+          kenBurns: 'pan_right'
+        }
+      ]
+    },
+    [v1, img1],
+    '16:9'
+  );
+
+  assert.equal(plan.targetFps, 60);
+  assert.equal(plan.watermarkText, '@KapiStudio');
+  assert.equal(plan.audioDucking, true);
+  assert.equal(plan.clips[0].scale, 2.6);
+  assert.equal(plan.clips[0].volume, 1.4);
+  assert.equal(plan.clips[0].rotation, 90);
+  assert.equal(plan.clips[1].sourceEnd, 35); // lifts 12s image cap
+
+  const next = applySmartMontagePlan(seeded, plan, {
+    applyOrderAndCuts: true,
+    applyTransitions: true,
+    applyCards: true,
+    applyColorAndFormat: true
+  });
+
+  assert.equal(next.settings.targetFps, 60);
+  assert.equal(next.settings.watermarkText, '@KapiStudio');
+  assert.equal(next.settings.colorPreset, 'cinematic_warm');
+  assert.equal(next.settings.colorGrade.vignette, 45);
+  assert.equal(next.settings.colorGrade.saturation, 135);
+  assert.equal(next.timelineItems[0].scale, 2.6);
+  assert.equal(next.timelineItems[0].volume, 1.4);
+  assert.equal(next.timelineItems[0].rotation, 90);
+  assert.equal(next.timelineItems[0].fitMode, 'blur');
+  assert.equal(next.timelineItems[0].transitionOut, 'dip_black');
+  assert.equal(next.timelineItems[0].colorAdjustments?.contrast, 125);
+  assert.equal(next.timelineItems[1].duration, 35);
+
+  // Spoken subtitle preserved, old AI card replaced by new top overlay
+  assert.equal(next.textLayers.length, 2);
+  assert.ok(next.textLayers.some((l) => l.id === 'ai_sub_1'));
+  const card = next.textLayers.find((l) => l.id.startsWith('tl_ai_card_'));
+  assert.ok(card);
+  assert.equal(card.text, 'Rozdział 1');
+  assert.equal(card.positionY, 0.16);
+  assert.equal(card.color, '#00C2CB');
+});
+

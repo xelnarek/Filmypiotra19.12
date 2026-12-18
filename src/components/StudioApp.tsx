@@ -732,7 +732,6 @@ export function StudioApp() {
         onOpenTemplates={() => setIsTemplatesOpen(true)}
         onOpenDrive={() => setIsGoogleDriveOpen(true)}
         onOpenSaveDestination={() => setIsSaveDestOpen(true)}
-        hideMobileBottomNav={activeTab === 'montage'}
       >
         <input
           ref={relinkFilesInputRef}

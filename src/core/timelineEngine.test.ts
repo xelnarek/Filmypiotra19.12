@@ -6,6 +6,7 @@ import {
   cloneSequenceForFormat,
   computeColorFilterCss,
   computeItemFrameTransform,
+  computeKaraokeWordIndex,
   computeTimeRulerTicks,
   computeTransitionVisual,
   cutSilenceFromVideoItem,
@@ -21,6 +22,7 @@ import {
   getAudioTrackDuckFactor,
   getAudioTrackFadeGain,
   getResolutionDimensions,
+  getSubtitleStylePalette,
   migrateProjectToLatest,
   parseSrtToTextLayers,
   rehydrateMediaRefs,
@@ -37,7 +39,7 @@ import {
   syncMediaUsage,
   wrapSubtitleLines
 } from './timelineEngine';
-import { getRenderFrameIntervalMs } from './videoExporter';
+import { computeNextRenderTime, getRenderFrameIntervalMs } from './videoExporter';
 import {
   DriveApiError,
   listDriveMediaFiles,
@@ -46,7 +48,11 @@ import {
   restoreMissingMediaFromGoogleDrive,
   saveProjectToGoogleDrive
 } from './googleDrive';
-import { buildSubtitleLayersFromTranscription, encodeMonoPcmToWavBlob } from './audioExtractor';
+import {
+  buildSubtitleLayersFromTranscription,
+  detectSpeechWindowsFromPcm,
+  encodeMonoPcmToWavBlob
+} from './audioExtractor';
 import type { AudioTrackItem, MediaClip, ProjectState, TextLayer, TimelineItem } from '../types/project';
 
 function makeItem(id: string, clipId: string, start: number, duration: number, speed = 1): TimelineItem {
@@ -474,7 +480,7 @@ test('buildSubtitleLayersFromTranscription sorts, prevents overlaps, and preserv
   assert.equal(layers.length, 2);
   assert.equal(layers[0].text, 'Cześć, witam na naszym kanale!');
   assert.equal(layers[0].style, 'karaoke');
-  assert.equal(layers[0].color, '#D5D8DE');
+  assert.equal(layers[0].color, '#E5E9F0');
   assert.ok(layers[1].timelineStart >= layers[0].timelineStart + layers[0].duration);
   assert.equal(layers[1].text, 'Żółć i gęś w Łodzi.');
 });
@@ -1357,6 +1363,49 @@ test('cutSilenceFromVideoItem splits around pauses and resequences with zero gap
   assert.ok(result[2].outroCard?.enabled);
   assert.equal(result[3].clipId, 'v2');
   assert.equal(result[3].timelineStart, 7);
+});
+
+test('detectSpeechWindowsFromPcm identifies speech intervals, merges short breaths, and skips silence', () => {
+  const sr = 2000;
+  const samples = new Float32Array(sr * 6); // 6s: [0..1.5s silence], [1.5..2.3s speech], [2.3..2.5s breath], [2.5..3.5s speech], [3.5..6s silence]
+  for (let i = sr * 1.5; i < sr * 2.3; i++) samples[i] = 0.25 * Math.sin(i * 0.3);
+  for (let i = sr * 2.5; i < sr * 3.5; i++) samples[i] = 0.25 * Math.sin(i * 0.3);
+
+  const windows = detectSpeechWindowsFromPcm(samples, sr, 10);
+  assert.equal(windows.length, 1);
+  assert.ok(windows[0].startSec >= 11.3 && windows[0].startSec <= 11.55);
+  assert.ok(windows[0].endSec >= 13.45 && windows[0].endSec <= 13.7);
+});
+
+test('computeKaraokeWordIndex and getSubtitleStylePalette highlight words proportionally across progress', () => {
+  const text = 'Cześć kochani dzisiaj montujemy';
+  assert.equal(computeKaraokeWordIndex(text, 0), 0);
+  assert.equal(computeKaraokeWordIndex(text, 0.99), 3);
+  const minimal = getSubtitleStylePalette('minimal');
+  assert.equal(minimal.backgroundColor, 'transparent');
+  assert.equal(getSubtitleStylePalette('karaoke').activeWordColor, '#00E5EE');
+});
+
+test('computeNextRenderTime synchronizes export clock to WebAudio when audio exists and advances cleanly when silent', () => {
+  const locked = computeNextRenderTime({
+    hasMixedAudio: true,
+    audioElapsedSec: 2.15,
+    currentSimTime: 2.0,
+    rawStepSec: 0.5,
+    frameIntervalMs: 1000 / 30,
+    totalDuration: 10
+  });
+  assert.equal(locked, 2.15);
+
+  const silent = computeNextRenderTime({
+    hasMixedAudio: false,
+    audioElapsedSec: 0,
+    currentSimTime: 1.0,
+    rawStepSec: 4.0,
+    frameIntervalMs: 1000 / 30,
+    totalDuration: 10
+  });
+  assert.ok(silent > 1.0 && silent <= 1.25);
 });
 
 

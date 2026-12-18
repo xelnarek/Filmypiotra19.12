@@ -91,7 +91,7 @@ export function ResourceBrowser({
         })}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 custom-scrollbar space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-3 custom-scrollbar space-y-3">
         {activeTab === 'media' && (
           <>
             <button

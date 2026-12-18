@@ -223,12 +223,12 @@ export function ExportView({
 
   const estimatedMb = useMemo(() => {
     const baseBitrateMbps: Record<ExportQuality, number> = {
-      standard: 4,
-      high: 8,
-      maximum: 16
+      standard: 5,
+      high: 10,
+      maximum: 20
     };
     const pixelScale = Math.max(1, (dims.width * dims.height) / (1920 * 1080));
-    const targetBitrateMbps = Math.min(48, baseBitrateMbps[quality] * Math.min(3, pixelScale));
+    const targetBitrateMbps = Math.min(50, baseBitrateMbps[quality] * Math.min(3, pixelScale));
     return Math.max(0.4, (totalDuration * targetBitrateMbps) / 8);
   }, [totalDuration, quality, dims.width, dims.height]);
 
@@ -534,7 +534,7 @@ export function ExportView({
   const isBusyAny = isRendering || isUploadingDrive || isSigningInDrive;
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-[#0B0C0E]">
+    <div className="flex-1 min-h-0 overflow-y-auto studio-scroll custom-scrollbar bg-[#0B0C0E]">
       <div className="max-w-5xl mx-auto w-full px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div>
@@ -594,8 +594,8 @@ export function ExportView({
             })}
           </div>
           <p className="text-[11px] leading-relaxed text-[#7B8696]">
-            Profil Master 4K renderuje pełne 3840×2160 na komputerach. Na telefonach rozdzielczość
-            jest automatycznie dopasowana do bezpiecznego limitu 2560 px na dłuższym boku.
+            Wszystkie profile (720p, 1080p, 9:16 i Master 4K 3840×2160) renderują w pełnej wybranej
+            rozdzielczości bez sztucznych ograniczeń.
           </p>
         </section>
 

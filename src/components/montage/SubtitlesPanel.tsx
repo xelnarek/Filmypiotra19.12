@@ -1,16 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, Plus, Trash2, Download, Upload, Loader2, AlertCircle } from 'lucide-react';
+import { Sparkles, Plus, Trash2, Download, Upload, Loader2, AlertCircle, CheckCheck } from 'lucide-react';
 import type { ProjectState, SubtitleStyle, TextLayer } from '../../types/project';
 import {
   exportSubtitlesToSrt,
   formatTimeSimple,
+  getSubtitleStylePalette,
   getTotalTimelineDuration,
   parseSrtToTextLayers,
   slugifyFileName
 } from '../../core/timelineEngine';
 import {
   buildSubtitleLayersFromTranscription,
-  extractTimelineSpeechAudio
+  transcribeProjectSubtitles
 } from '../../core/audioExtractor';
 import { useStudioToast } from '../common/ToastContext';
 
@@ -40,6 +41,7 @@ export function SubtitlesPanel({
   const [newDuration, setNewDuration] = useState('3.0');
   const [newStyle, setNewStyle] = useState<SubtitleStyle>('cinematic');
   const [newPositionY, setNewPositionY] = useState<number>(0.85);
+  const [newFontSize, setNewFontSize] = useState<number>(22);
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [aiStatus, setAiStatus] = useState('');
@@ -67,7 +69,8 @@ export function SubtitlesPanel({
   const handleAddCue = () => {
     const trimmed = newText.trim();
     if (!trimmed) return;
-    const dur = Math.max(0.5, Math.min(20, parseFloat(newDuration) || 3));
+    const dur = Math.max(0.4, Math.min(3600, parseFloat(newDuration) || 3));
+    const palette = getSubtitleStylePalette(newStyle);
     const layer: TextLayer = {
       id: `txt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       text: trimmed,
@@ -75,9 +78,9 @@ export function SubtitlesPanel({
       timelineStart: Number(currentTime.toFixed(2)),
       duration: Number(dur.toFixed(2)),
       positionY: newPositionY,
-      fontSize: 22,
-      color: '#FFFFFF',
-      backgroundColor: 'rgba(13, 15, 18, 0.78)'
+      fontSize: newFontSize,
+      color: palette.textColor,
+      backgroundColor: palette.backgroundColor
     };
     onSaveTextLayers([...project.textLayers, layer]);
     setNewText('');
@@ -86,8 +89,33 @@ export function SubtitlesPanel({
 
   const handleUpdateLayer = (id: string, updates: Partial<TextLayer>) => {
     onSaveTextLayers(
-      project.textLayers.map((l) => (l.id === id ? { ...l, ...updates } : l))
+      project.textLayers.map((l) => {
+        if (l.id !== id) return l;
+        const merged = { ...l, ...updates };
+        if (updates.style) {
+          const pal = getSubtitleStylePalette(updates.style);
+          merged.color = pal.textColor;
+          merged.backgroundColor = pal.backgroundColor;
+        }
+        return merged;
+      })
     );
+  };
+
+  const handleApplyStyleToAll = () => {
+    if (project.textLayers.length === 0) return;
+    const palette = getSubtitleStylePalette(newStyle);
+    onSaveTextLayers(
+      project.textLayers.map((l) => ({
+        ...l,
+        style: newStyle,
+        positionY: newPositionY,
+        fontSize: newFontSize,
+        color: palette.textColor,
+        backgroundColor: palette.backgroundColor
+      }))
+    );
+    toast.showSuccess(`Zastosowano styl, rozmiar i pozycję do wszystkich napisów (${project.textLayers.length}).`);
   };
 
   const handleDeleteLayer = (id: string) => {
@@ -95,45 +123,30 @@ export function SubtitlesPanel({
   };
 
   const handleGenerateAi = async () => {
-    if (getTotalTimelineDuration(project.timelineItems) <= 0) {
-      setAiError('Dodaj najpierw klip z dźwiękiem na oś czasu.');
+    if (getTotalTimelineDuration(project.timelineItems) <= 0 && project.audioTracks.length === 0) {
+      setAiError('Dodaj najpierw klip z dźwiękiem lub nagranie audio na oś czasu.');
       return;
     }
     setIsGenerating(true);
     setAiError('');
     setAiStatus('Analizuję ścieżkę dźwiękową…');
     try {
-      const extracted = await extractTimelineSpeechAudio(project, (msg) => setAiStatus(msg));
-      if (!extracted) {
-        setAiError('Na osi czasu nie wykryto dźwięku do rozpoznania mowy.');
-        return;
-      }
-      setAiStatus('Rozpoznaję polską mowę i dopasowuję czasy…');
-      const res = await fetch('/api/transcribe-subtitles', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audioBase64: extracted.audioBase64,
-          mimeType: extracted.mimeType,
-          totalDurationSec: extracted.durationSec
-        })
-      });
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(payload?.error || 'Nie udało się wygenerować napisów.');
-      }
-      const segments = Array.isArray(payload?.segments) ? payload.segments : [];
+      const { segments, totalDurationSec } = await transcribeProjectSubtitles(
+        project,
+        (msg) => setAiStatus(msg)
+      );
       if (segments.length === 0) {
         toast.showInfo('Nie wykryto mowy ludzkiej w tym materiale.');
         return;
       }
       const generated = buildSubtitleLayersFromTranscription(
         segments,
-        Math.max(getTotalTimelineDuration(project.timelineItems), extracted.durationSec),
-        newStyle
+        Math.max(getTotalTimelineDuration(project.timelineItems), totalDurationSec),
+        newStyle,
+        { positionY: newPositionY, fontSize: newFontSize }
       );
       onSaveTextLayers(generated);
-      toast.showSuccess(`Wygenerowano ${generated.length} napisów PL.`);
+      toast.showSuccess(`Wygenerowano ${generated.length} zsynchronizowanych napisów PL.`);
     } catch (reason) {
       setAiError(
         reason instanceof Error ? reason.message : 'Błąd podczas generowania napisów AI.'
@@ -234,21 +247,15 @@ export function SubtitlesPanel({
         </div>
       </section>
 
-      {/* Manual add at playhead */}
-      <section className="space-y-2 pt-3 border-t border-white/[0.08]">
+      {/* Style, Size, Position & Manual add */}
+      <section className="space-y-2.5 pt-3 border-t border-white/[0.08]">
         <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-[#F5F7FA]">Nowy napis na kursorze</span>
+          <span className="font-semibold text-[#F5F7FA]">Wygląd i nowy napis</span>
           <span className="font-mono tabular-nums text-[11px] text-[#00C2CB]">
             {formatTimeSimple(currentTime)}
           </span>
         </div>
-        <textarea
-          rows={2}
-          value={newText}
-          onChange={(e) => setNewText(e.target.value)}
-          placeholder="Wpisz treść napisu..."
-          className="w-full rounded-lg bg-[#0B0C0E] border border-white/[0.12] px-2.5 py-2 text-xs text-white placeholder:text-[#7B8696] focus:border-[#00C2CB] focus:outline-none resize-none"
-        />
+
         <div className="grid grid-cols-2 gap-1.5">
           <select
             value={newStyle}
@@ -257,21 +264,39 @@ export function SubtitlesPanel({
             className="toolbar-select h-9 px-2 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs text-white focus:border-[#00C2CB] focus:outline-none"
           >
             <option value="cinematic">Kinowy</option>
-            <option value="standard">Standard</option>
-            <option value="karaoke">Wyraźny</option>
-            <option value="minimal">Minimalny</option>
+            <option value="karaoke">Karaoke (słowo po słowie)</option>
+            <option value="standard">Klasyczny</option>
+            <option value="minimal">Minimalny (bez tła)</option>
           </select>
           <input
             type="number"
             step="0.5"
-            min="0.5"
-            max="20"
+            min="0.4"
+            max="3600"
             value={newDuration}
             onChange={(e) => setNewDuration(e.target.value)}
             aria-label="Czas trwania w sekundach"
             className="h-9 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs font-mono tabular-nums text-white focus:border-[#00C2CB] focus:outline-none"
           />
         </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[#A9B3C1]">Rozmiar czcionki</span>
+            <span className="font-mono tabular-nums text-white">{newFontSize} px</span>
+          </div>
+          <input
+            type="range"
+            min={12}
+            max={72}
+            step={1}
+            value={newFontSize}
+            aria-label="Rozmiar czcionki napisów"
+            onChange={(e) => setNewFontSize(parseInt(e.target.value, 10))}
+            className="w-full cursor-pointer"
+          />
+        </div>
+
         <div className="grid grid-cols-3 gap-1">
           {POSITION_PRESETS.map((pos) => {
             const active = Math.abs(newPositionY - pos.value) < 0.08;
@@ -292,6 +317,25 @@ export function SubtitlesPanel({
             );
           })}
         </div>
+
+        {sortedLayers.length > 0 && (
+          <button
+            type="button"
+            onClick={handleApplyStyleToAll}
+            className="w-full min-h-[34px] rounded-lg bg-[#00C2CB]/12 hover:bg-[#00C2CB]/22 border border-[#00C2CB]/35 text-[#2DD4DF] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <CheckCheck className="w-3.5 h-3.5" />
+            <span>Zastosuj styl i rozmiar do wszystkich ({sortedLayers.length})</span>
+          </button>
+        )}
+
+        <textarea
+          rows={2}
+          value={newText}
+          onChange={(e) => setNewText(e.target.value)}
+          placeholder="Wpisz treść nowego napisu..."
+          className="w-full rounded-lg bg-[#0B0C0E] border border-white/[0.12] px-2.5 py-2 text-xs text-white placeholder:text-[#7B8696] focus:border-[#00C2CB] focus:outline-none resize-none"
+        />
         <button
           type="button"
           onClick={handleAddCue}
@@ -299,7 +343,7 @@ export function SubtitlesPanel({
           className="w-full min-h-[38px] rounded-lg bg-[#1D2026] hover:bg-[#262A32] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
         >
           <Plus className="w-3.5 h-3.5 text-[#00C2CB]" />
-          <span>Dodaj napis</span>
+          <span>Dodaj napis w miejscu kursora</span>
         </button>
       </section>
 
@@ -311,7 +355,7 @@ export function SubtitlesPanel({
           </div>
           {sortedLayers.length > 0 && (
             <p className="text-[11px] text-[#7B8696]">
-              Przesuwaj i przycinaj napisy bezpośrednio na osi T1.
+              Przesuwaj napisy na osi T1 lub ustaw wysokość bezpośrednio na podglądzie.
             </p>
           )}
         </div>
@@ -350,7 +394,7 @@ export function SubtitlesPanel({
                   onChange={(e) => handleUpdateLayer(layer.id, { text: e.target.value })}
                   className="w-full bg-[#0B0C0E] border border-white/[0.1] rounded-md px-2 py-1.5 text-xs text-white focus:border-[#00C2CB] focus:outline-none"
                 />
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   <select
                     value={layer.style}
                     onChange={(e) =>
@@ -360,22 +404,38 @@ export function SubtitlesPanel({
                     className="toolbar-select h-8 px-1.5 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
                   >
                     <option value="cinematic">Kinowy</option>
-                    <option value="standard">Standard</option>
-                    <option value="karaoke">Wyraźny</option>
+                    <option value="karaoke">Karaoke</option>
+                    <option value="standard">Klasyczny</option>
                     <option value="minimal">Minimalny</option>
                   </select>
                   <input
                     type="number"
                     step="0.5"
-                    min="0.5"
-                    max="20"
+                    min="0.4"
+                    max="3600"
                     value={layer.duration}
                     aria-label="Czas trwania napisu w sekundach"
                     onChange={(e) => {
                       const next = parseFloat(e.target.value);
-                      if (Number.isFinite(next) && next >= 0.5) {
+                      if (Number.isFinite(next) && next >= 0.4) {
                         handleUpdateLayer(layer.id, {
-                          duration: Math.min(20, Math.round(next * 10) / 10)
+                          duration: Math.min(3600, Math.round(next * 10) / 10)
+                        });
+                      }
+                    }}
+                    className="h-8 px-2 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] font-mono tabular-nums text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    min={12}
+                    max={72}
+                    value={layer.fontSize}
+                    aria-label="Rozmiar czcionki napisu"
+                    onChange={(e) => {
+                      const next = parseInt(e.target.value, 10);
+                      if (Number.isFinite(next) && next >= 12) {
+                        handleUpdateLayer(layer.id, {
+                          fontSize: Math.min(72, Math.max(12, next))
                         });
                       }
                     }}
