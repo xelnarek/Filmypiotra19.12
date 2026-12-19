@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applySmartMontagePlan,
+  generateLocalSmartMontagePlan,
   getSmartMontagePlannedDuration,
   sanitizeSmartMontagePlan
 } from './smartMontage.ts';
@@ -304,3 +305,52 @@ test('applySmartMontagePlan applies rich per-clip & global commands while preser
   assert.equal(card.color, '#00C2CB');
 });
 
+
+
+test('local director ranks visually strong favourite clips and centers cuts around the best frame', () => {
+  const opening = makeClip({ id: 'opening', type: 'video', duration: 20 });
+  const favouriteHook = makeClip({ id: 'hook', type: 'video', duration: 20, isFavorite: true });
+  const favouriteClimax = makeClip({ id: 'climax', type: 'video', duration: 20, isFavorite: true });
+
+  const plan = generateLocalSmartMontagePlan(
+    [opening, favouriteHook, favouriteClimax],
+    undefined,
+    {
+      pacing: 'balanced',
+      boostFavorites: true,
+      trimSilence: true,
+      includeCards: false,
+      includeTransitions: false,
+      visualAnalysis: {
+        opening: { score: 0.2, bestTimeSec: 3, frameCount: 3 },
+        hook: { score: 0.96, bestTimeSec: 14, frameCount: 4 },
+        climax: { score: 0.74, bestTimeSec: 10, frameCount: 3 }
+      }
+    }
+  );
+
+  assert.equal(plan.clips[0].clipId, 'hook');
+  assert.equal(plan.clips[plan.clips.length - 1].clipId, 'climax');
+  assert.ok(plan.clips[0].sourceStart > 10);
+  assert.ok(plan.clips[0].sourceStart < 14);
+  assert.match(plan.summary, /analiza klatek/);
+});
+
+test('local director caps the number of shots in short edits instead of creating rapid flashes', () => {
+  const clips = Array.from({ length: 24 }, (_, index) =>
+    makeClip({ id: `clip-${index}`, type: 'video', duration: 20 })
+  );
+
+  const plan = generateLocalSmartMontagePlan(clips, undefined, {
+    pacing: 'dynamic',
+    boostFavorites: false,
+    trimSilence: true,
+    includeCards: false,
+    includeTransitions: true,
+    targetDurationSec: 8
+  });
+
+  assert.ok(plan.clips.length <= 9);
+  assert.ok(plan.clips.every((item) => (item.sourceEnd - item.sourceStart) >= 0.8));
+  assert.ok(getSmartMontagePlannedDuration(plan) <= 8.1);
+});
