@@ -181,7 +181,7 @@ export function MobileCapCutBar({
       role="toolbar"
       aria-label={hasSelectedClip ? 'Narzędzia zaznaczonego klipu' : 'Narzędzia edytora'}
       data-testid="mobile-capcut-bar"
-      className="lg:hidden shrink-0 studio-card bg-[#14171E] border border-white/[0.08] rounded-2xl px-1 py-1"
+      className="mobile-editor-toolbar lg:hidden shrink-0 studio-card bg-[#14171E] border border-white/[0.08] rounded-2xl px-1 py-1"
     >
       {hasSelectedClip ? (
         <div className="w-full flex items-center gap-0.5 overflow-x-auto no-scrollbar snap-x snap-mandatory">
