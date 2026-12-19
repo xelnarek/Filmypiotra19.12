@@ -8,6 +8,7 @@ import {
   limit,
   orderBy,
   query,
+  type Query,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -213,7 +214,7 @@ async function deleteStaleProjectMetadataPages(
   let lastDocumentId: string | null = null;
 
   while (true) {
-    const pageQuery = lastDocumentId
+    const pageQuery: Query = lastDocumentId
       ? query(path, orderBy(documentId()), startAfter(lastDocumentId), limit(pageSize))
       : query(path, orderBy(documentId()), limit(pageSize));
     const snapshot = await getDocs(pageQuery);
