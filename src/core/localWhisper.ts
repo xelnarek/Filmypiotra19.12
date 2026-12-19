@@ -88,7 +88,79 @@ export type WhisperWorkerEvent =
     };
 
 const TRAILING_PUNCT_RE = /^[.,!?;:…»”'")\]]+$/;
-const EMPTY_NOISE_TOKEN_RE = /^[\s♪♫#*]+$/;
+const EMPTY_NOISE_TOKEN_RE = /^[\s♪♫#*•·]+$/;
+const INLINE_NON_SPEECH_RE = /\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+/g;
+const PHANTOM_HALLUCINATION_RES: RegExp[] = [
+  /napisy\s+(stworzone|wykonane|opracowane|przygotowane)\s+przez/i,
+  /t[łl]umaczenie\s*[:i-]?\s*(amara|napisy|z[łl]o|grupa|studio)/i,
+  /amara\.org/i,
+  /subtitles?\s+by/i,
+  /transcribed\s+by/i,
+  /prosz[ęe]\s+subskrybowa[ćc]/i,
+  /subskrybuj(\s+kana[łl])?$/i,
+  /dzi[ęe]kuj[ęe]\s+za\s+(uwag[ęe]|obejrzenie|ogl[ąa]danie)[\s.!]*$/i,
+  /do\s+zobaczenia\s+w\s+kolejnym\s+(odcinku|filmie)[\s.!]*$/i,
+  /^mbc\b/i
+];
+
+function stripInlineNonSpeechArtifacts(value: string): string {
+  return value
+    .replace(INLINE_NON_SPEECH_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isPhantomWhisperTranscript(text: string): boolean {
+  const cleaned = stripInlineNonSpeechArtifacts(text);
+  if (!cleaned) return true;
+  if (EMPTY_NOISE_TOKEN_RE.test(cleaned)) return true;
+  const alnum = cleaned.replace(/[^a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/g, '');
+  if (!alnum) return true;
+  return PHANTOM_HALLUCINATION_RES.some((re) => re.test(cleaned));
+}
+
+/**
+ * Filters phantom boilerplate hallucinations and pathological repeated-token loops
+ * from a single VAD window's word list before building T1 captions.
+ */
+export function filterPhantomWhisperWindowWords(
+  words: SubtitleWordTimestamp[]
+): SubtitleWordTimestamp[] {
+  if (!Array.isArray(words) || words.length === 0) return [];
+  const joined = words.map((w) => w.text).join(' ').trim();
+  if (!joined || isPhantomWhisperTranscript(joined)) return [];
+
+  // Collapse Whisper silence-loop hallucinations (e.g., repeating the same token >= 4 times in a row)
+  const normalizeTok = (t: string) =>
+    t.toLocaleLowerCase('pl-PL').replace(/[.,!?;:…»”'")\]]+$/g, '');
+
+  const deduped: SubtitleWordTimestamp[] = [];
+  let repeatRun = 0;
+  let lastNorm = '';
+
+  for (const w of words) {
+    const norm = normalizeTok(w.text);
+    if (norm && norm === lastNorm) {
+      repeatRun++;
+      if (repeatRun >= 2) {
+        continue;
+      }
+    } else {
+      lastNorm = norm;
+      repeatRun = 0;
+    }
+    deduped.push(w);
+  }
+
+  // If the entire window degenerated into one repeated filler loop (<=2 unique short tokens over >=4 words)
+  if (words.length >= 4 && deduped.length <= 2) {
+    return [];
+  }
+
+  const reJoined = deduped.map((w) => w.text).join(' ').trim();
+  if (!reJoined || isPhantomWhisperTranscript(reJoined)) return [];
+  return deduped;
+}
 
 /**
  * Merges nearby VAD speech bursts into contextual windows for Whisper while keeping
@@ -141,7 +213,11 @@ export function mergeWhisperChunksToWords(
 
   for (const chunk of chunks) {
     if (!chunk || typeof chunk.text !== 'string') continue;
-    const normalizedText = chunk.text.replace(/\s+/g, ' ').trim();
+    const rawTrimmed = chunk.text.replace(/\s+/g, ' ').trim();
+    const isStandalonePunct = TRAILING_PUNCT_RE.test(rawTrimmed);
+    const normalizedText = isStandalonePunct
+      ? rawTrimmed
+      : stripInlineNonSpeechArtifacts(rawTrimmed);
     if (!normalizedText || EMPTY_NOISE_TOKEN_RE.test(normalizedText)) continue;
 
     const rawStart = Array.isArray(chunk.timestamp) && Number.isFinite(chunk.timestamp[0])
@@ -192,7 +268,7 @@ export function mergeWhisperChunksToWords(
     }
   }
 
-  return words;
+  return filterPhantomWhisperWindowWords(words);
 }
 
 const SENTENCE_END_RE = /[.!?…][»”'")\]]*$/;

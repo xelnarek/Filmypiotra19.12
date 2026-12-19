@@ -9,12 +9,18 @@ export interface SpeechWindowHint {
   endSec: number;
 }
 
+const NON_SPEECH_BRACKET_RE = /\[[^\]]*\]|\([^)]*\)|[♪♫]+/g;
+
+function cleanNonSpeechTags(value: string): string {
+  return value.replace(NON_SPEECH_BRACKET_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
 export function splitPlainTranscriptIntoSegments(
   text: string,
   maxDur: number,
   speechWindows?: SpeechWindowHint[]
 ): TranscribeSegment[] {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
+  const cleaned = cleanNonSpeechTags(text);
   if (!cleaned || !Number.isFinite(maxDur) || maxDur <= 0) return [];
 
   const sentences = cleaned
@@ -169,7 +175,7 @@ export function normalizeSegments(value: unknown, maxDuration: number): Transcri
         return null;
       }
 
-      const text = candidate.text.replace(/\s+/g, ' ').trim();
+      const text = cleanNonSpeechTags(candidate.text);
       const start = Math.max(0, Math.min(maxDuration, candidate.startSec));
       const minimumDuration = Math.min(0.4, maxDuration - start);
       const end = Math.min(

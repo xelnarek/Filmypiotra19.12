@@ -86,16 +86,19 @@ async function getOrCreateWhisperPipeline(
   }
 
   const fileTotals = new Map<string, { loaded: number; total: number }>();
+  let maxEmittedPct = 0;
 
   const progressCallback = (info: ProgressInfo) => {
     if (info.status === 'progress_total') {
+      const nextPct = Math.max(maxEmittedPct, Math.min(100, Math.round(info.progress || 0)));
+      maxEmittedPct = nextPct;
       emit({
         id: requestId,
         type: 'download_progress',
         modelId,
         device,
         dtype,
-        percent: Math.max(0, Math.min(100, Math.round(info.progress || 0))),
+        percent: nextPct,
         loadedBytes: info.loaded || 0,
         totalBytes: info.total || 0
       });
@@ -116,13 +119,15 @@ async function getOrCreateWhisperPipeline(
       }
       const aggPercent =
         sumTotal > 0 ? Math.round((sumLoaded / sumTotal) * 100) : Math.round(info.progress || 0);
+      const nextPct = Math.max(maxEmittedPct, Math.min(100, aggPercent));
+      maxEmittedPct = nextPct;
       emit({
         id: requestId,
         type: 'download_progress',
         modelId,
         device,
         dtype,
-        percent: Math.max(0, Math.min(100, aggPercent)),
+        percent: nextPct,
         loadedBytes: sumLoaded,
         totalBytes: sumTotal,
         activeFile: fileName.split('/').pop()
@@ -189,21 +194,38 @@ async function runTranscriptionOnWindows(
       modelId
     });
 
-    const output = await asr(win.samples, {
+    const baseOpts = {
       language: 'polish',
-      task: 'transcribe',
+      task: 'transcribe' as const,
       chunk_length_s: 30,
-      stride_length_s: 5,
-      return_timestamps: 'word'
-    });
+      stride_length_s: 5
+    };
 
-    const chunks = Array.isArray(output?.chunks) ? (output.chunks as RawWhisperWordChunk[]) : [];
+    let output: Awaited<ReturnType<AutomaticSpeechRecognitionPipeline>> | null = null;
+    try {
+      output = await asr(win.samples, {
+        ...baseOpts,
+        return_timestamps: 'word'
+      });
+    } catch {
+      try {
+        output = await asr(win.samples, {
+          ...baseOpts,
+          return_timestamps: true
+        });
+      } catch {
+        output = await asr(win.samples, baseOpts);
+      }
+    }
+
+    const singleOut = Array.isArray(output) ? output[0] : output;
+    const chunks = Array.isArray(singleOut?.chunks) ? (singleOut.chunks as RawWhisperWordChunk[]) : [];
     const normalized =
       chunks.length > 0
         ? mergeWhisperChunksToWords(chunks, win.startSec, winDurSec)
-        : typeof output?.text === 'string' && output.text.trim()
+        : typeof singleOut?.text === 'string' && singleOut.text.trim()
           ? mergeWhisperChunksToWords(
-              [{ text: output.text.trim(), timestamp: [0, winDurSec] }],
+              [{ text: singleOut.text.trim(), timestamp: [0, winDurSec] }],
               win.startSec,
               winDurSec
             )
@@ -255,36 +277,46 @@ workerScope.addEventListener('message', async (ev: MessageEvent<WhisperWorkerReq
       if (gpu.supported) {
         deviceUsed = 'webgpu';
         modelUsed = WHISPER_WEBGPU_MODEL;
-        dtypeUsed = gpu.fp16 ? 'q4f16' : 'q8';
+        const candidateDtypes: Array<'q4f16' | 'q8'> = gpu.fp16 ? ['q4f16', 'q8'] : ['q8'];
+        let lastGpuErr: unknown = null;
 
-        try {
-          emit({
-            id,
-            type: 'status',
-            message: `Ładowanie modelu Whisper Large v3 Turbo (${dtypeUsed}, WebGPU)…`,
-            device: 'webgpu',
-            modelId: modelUsed
-          });
-          const asr = await getOrCreateWhisperPipeline(id, modelUsed, 'webgpu', dtypeUsed);
-          const words = await runTranscriptionOnWindows(id, asr, windows, 'webgpu', modelUsed);
-          emit({
-            id,
-            type: 'result',
-            words,
-            deviceUsed: 'webgpu',
-            modelUsed,
-            dtypeUsed
-          });
-          return;
-        } catch (webgpuErr) {
-          const reason = webgpuErr instanceof Error ? webgpuErr.message : String(webgpuErr);
-          fallbackNotice = `WebGPU / VRAM niedostępne (${reason.slice(0, 80)}) — automatycznie użyto trybu CPU/WASM (whisper-small).`;
-          if (activePipeline) {
-            await activePipeline.dispose().catch(() => {});
-            activePipeline = null;
-            activeKey = null;
+        for (const candidateDtype of candidateDtypes) {
+          dtypeUsed = candidateDtype;
+          try {
+            emit({
+              id,
+              type: 'status',
+              message: `Ładowanie modelu Whisper Large v3 Turbo (${dtypeUsed}, WebGPU)…`,
+              device: 'webgpu',
+              modelId: modelUsed
+            });
+            const asr = await getOrCreateWhisperPipeline(id, modelUsed, 'webgpu', dtypeUsed);
+            const words = await runTranscriptionOnWindows(id, asr, windows, 'webgpu', modelUsed);
+            emit({
+              id,
+              type: 'result',
+              words,
+              deviceUsed: 'webgpu',
+              modelUsed,
+              dtypeUsed,
+              fallbackNotice:
+                gpu.fp16 && dtypeUsed === 'q8'
+                  ? 'Przełączono kwantyzację WebGPU na q8 dla większej stabilności.'
+                  : undefined
+            });
+            return;
+          } catch (webgpuErr) {
+            lastGpuErr = webgpuErr;
+            if (activePipeline) {
+              await activePipeline.dispose().catch(() => {});
+              activePipeline = null;
+              activeKey = null;
+            }
           }
         }
+
+        const reason = lastGpuErr instanceof Error ? lastGpuErr.message : String(lastGpuErr);
+        fallbackNotice = `WebGPU / VRAM niedostępne (${reason.slice(0, 80)}) — automatycznie użyto trybu CPU/WASM (whisper-small).`;
       } else {
         fallbackNotice =
           'Twoja przeglądarka nie udostępnia WebGPU — automatycznie uruchomiono model CPU/WASM (whisper-small).';

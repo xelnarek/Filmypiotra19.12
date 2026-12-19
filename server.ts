@@ -181,7 +181,11 @@ async function createServer() {
         })
       );
 
-      const transcriptText = transcribeInteraction.output_text?.trim() || '';
+      const rawTranscript = transcribeInteraction.output_text?.trim() || '';
+      const transcriptText = rawTranscript
+        .replace(/\[[^\]]*\]|\([^)]*\)|[♪♫]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (!transcriptText) {
         res.json({ segments: [] });
         return;
@@ -526,7 +530,18 @@ async function createServer() {
                     glow: { type: 'number' }
                   }
                 },
-                subtitleStyle: { type: 'string', enum: ['standard', 'cinematic', 'karaoke', 'minimal'] },
+                subtitleStyle: {
+                  type: 'string',
+                  enum: [
+                    'standard',
+                    'cinematic',
+                    'karaoke',
+                    'minimal',
+                    'tiktok_bounce',
+                    'reel_glow',
+                    'youtube_block'
+                  ]
+                },
                 targetFps: { type: 'number', enum: [24, 30, 60] },
                 watermarkText: { type: 'string' },
                 audioDucking: { type: 'boolean' },
@@ -599,7 +614,18 @@ async function createServer() {
                       },
                       overlayText: { type: 'string' },
                       overlayPosition: { type: 'string', enum: ['top', 'center', 'bottom'] },
-                      overlayStyle: { type: 'string', enum: ['standard', 'cinematic', 'karaoke', 'minimal'] },
+                      overlayStyle: {
+                        type: 'string',
+                        enum: [
+                          'standard',
+                          'cinematic',
+                          'karaoke',
+                          'minimal',
+                          'tiktok_bounce',
+                          'reel_glow',
+                          'youtube_block'
+                        ]
+                      },
                       overlayColor: { type: 'string' },
                       reason: { type: 'string' }
                     },

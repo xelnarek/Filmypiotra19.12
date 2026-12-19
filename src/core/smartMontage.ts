@@ -1141,10 +1141,16 @@ export function generateLocalSmartMontagePlan(
 
     const kenBurns = kenBurnsOptions[idx % kenBurnsOptions.length];
 
-    // Overlay text for key beats
+    // Overlay text for key beats (only short title-like prompts, never editing commands)
     let overlayText: string | undefined = undefined;
-    if (idx === 0 && options.prompt) {
-      overlayText = options.prompt.length < 32 ? options.prompt : undefined;
+    const isCommandPrompt = Boolean(
+      options.prompt &&
+        /przytnij|przyspiesz|zwolnij|obr[óo][ćc]|wycisz|napisy|kolor|ch[łl]odn|ciep[łl]|ciemniej|ja[śs]niej|pasy|eksport|zr[óo]b|zmie[ńn]|ustaw|dodaj|usu[ńn]|wygeneruj|ok\.\s*\d+/i.test(
+          options.prompt
+        )
+    );
+    if (idx === 0 && options.prompt && !isCommandPrompt && options.prompt.length < 32) {
+      overlayText = options.prompt;
     }
 
     return {
@@ -1174,7 +1180,15 @@ export function generateLocalSmartMontagePlan(
     };
   });
 
-  const introText = options.introText || (options.includeCards && options.prompt ? options.prompt : '');
+  const promptTitleCandidate =
+    options.prompt &&
+    options.prompt.length <= 38 &&
+    !/przytnij|przyspiesz|zwolnij|obr[óo][ćc]|wycisz|napisy|kolor|ch[łl]odn|ciep[łl]|ciemniej|ja[śs]niej|pasy|eksport|zr[óo]b|zmie[ńn]|ustaw|dodaj|usu[ńn]|wygeneruj|ok\.\s*\d+/i.test(
+      options.prompt
+    )
+      ? options.prompt
+      : '';
+  const introText = options.introText || (options.includeCards ? promptTitleCandidate : '');
   const outroText = options.outroText || (options.includeCards ? 'Dziękuję za oglądanie' : '');
 
   const rawPlan: SmartMontagePlan = {

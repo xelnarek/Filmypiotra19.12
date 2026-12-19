@@ -546,10 +546,15 @@ export function ExportView({
   }, [
     thumbTime,
     project.timelineItems,
+    project.overlayItems,
+    project.textLayers,
     project.settings.aspectRatio,
+    project.settings.fitMode,
     project.settings.letterbox,
     project.settings.colorGrade,
-    includeSubtitles
+    project.settings.watermarkText,
+    includeSubtitles,
+    includeLetterbox
   ]);
 
   const handleDownloadThumbnail = async (mimeType: 'image/jpeg' | 'image/png') => {
@@ -1032,15 +1037,6 @@ export function ExportView({
                 </div>
               </div>
             )}
-
-            <div className="rounded-xl overflow-hidden bg-black border border-white/[0.08] max-h-72 flex items-center justify-center">
-              <video
-                src={latestOutput.blobUrl}
-                controls
-                playsInline
-                className="max-h-72 w-full object-contain"
-              />
-            </div>
           </section>
         )}
 

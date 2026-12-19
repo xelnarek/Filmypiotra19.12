@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kapi-studio-shell-v10';
+const CACHE_NAME = 'kapi-studio-shell-v11';
 const TRANSFORMERS_CACHE = 'transformers-cache';
 const APP_BASE = new URL('./', self.location.href);
 const APP_URL = APP_BASE.toString();
@@ -66,7 +66,7 @@ self.addEventListener('fetch', (event) => {
         const cached = await modelCache.match(request);
         if (cached) return cached;
         const response = await fetch(request);
-        if (response.ok) {
+        if (response.ok && response.status === 200) {
           modelCache.put(request, response.clone()).catch(() => {});
         }
         return response;
@@ -81,7 +81,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          if (response.ok && response.status === 200) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(APP_URL, copy));
           }
@@ -101,7 +101,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then(async (cached) => {
       if (cached) return cached;
       const response = await fetch(request);
-      if (response.ok && response.type === 'basic') {
+      if (response.ok && response.status === 200 && response.type === 'basic') {
         const copy = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
       }

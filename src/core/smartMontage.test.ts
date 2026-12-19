@@ -360,11 +360,37 @@ test('local director applies explicit colour and pacing requests from natural la
   const clip = makeClip({ id: 'cinema', type: 'video', duration: 24 });
   const plan = generateLocalSmartMontagePlan([clip], undefined, {
     prompt: 'Spokojniej, chłodniejszy obraz, więcej przestrzeni',
-    includeCards: false,
+    includeCards: true,
     includeTransitions: false,
     boostFavorites: false
   });
 
   assert.equal(plan.colorPreset, 'nordic_frost');
   assert.match(plan.summary, /Spokojny/);
+  assert.equal(plan.introCard.enabled, false);
+});
+
+test('sanitizeSmartMontagePlan preserves TikTok and Reels animated subtitle and overlay styles', () => {
+  const clip = makeClip({ id: 'v1', type: 'video', duration: 10 });
+  const plan = sanitizeSmartMontagePlan(
+    {
+      subtitleStyle: 'tiktok_bounce',
+      clips: [
+        {
+          clipId: 'v1',
+          sourceStart: 0,
+          sourceEnd: 6,
+          speed: 1,
+          transitionIn: 'cut',
+          overlayText: 'Hook!',
+          overlayStyle: 'reel_glow'
+        }
+      ]
+    },
+    [clip],
+    '9:16'
+  );
+
+  assert.equal(plan.subtitleStyle, 'tiktok_bounce');
+  assert.equal(plan.clips[0].overlayStyle, 'reel_glow');
 });

@@ -248,7 +248,14 @@ export function SubtitlesPanel({
   };
 
   const handleGenerateAi = async () => {
-    if (getTotalTimelineDuration(project.timelineItems) <= 0 && project.audioTracks.length === 0) {
+    const hasAudioOverlay = (project.overlayItems || []).some(
+      (ov) => (ov.kind === 'pip' || ov.kind === 'broll') && !ov.muted && Boolean(ov.clipId)
+    );
+    if (
+      getTotalTimelineDuration(project.timelineItems) <= 0 &&
+      project.audioTracks.length === 0 &&
+      !hasAudioOverlay
+    ) {
       setAiError('Dodaj najpierw klip z dźwiękiem lub nagranie audio na oś czasu.');
       return;
     }
@@ -267,8 +274,10 @@ export function SubtitlesPanel({
       if (engineMode === 'gemini_cloud') {
         const { segments, totalDurationSec } = await transcribeProjectSubtitles(
           project,
-          (msg) => setAiStatus(msg)
+          (msg) => setAiStatus(msg),
+          controller.signal
         );
+        if (controller.signal.aborted) return;
         if (segments.length === 0) {
           toast.showInfo('Nie wykryto mowy ludzkiej w tym materiale.');
           return;
@@ -286,7 +295,8 @@ export function SubtitlesPanel({
 
       const { windows, totalDurationSec } = await extractTimelineSpeechPcmWindows(
         project,
-        (msg) => setAiStatus(msg)
+        (msg) => setAiStatus(msg),
+        controller.signal
       );
 
       if (controller.signal.aborted) return;
@@ -306,7 +316,7 @@ export function SubtitlesPanel({
         onStatus: (msg) => setAiStatus(msg),
         onFallbackNotice: (notice) => setFallbackNotice(notice),
         onDownloadProgress: (dl) => {
-          if (dl.totalBytes > 0) {
+          if (dl.totalBytes > 0 || dl.percent > 0 || dl.loadedBytes > 0) {
             setDownloadProgress({
               percent: dl.percent,
               loadedBytes: dl.loadedBytes,
@@ -477,7 +487,7 @@ export function SubtitlesPanel({
             )}
             <span>{isGenerating ? 'Rozpoznawanie mowy…' : 'Auto-napisy PL (z dźwięku)'}</span>
           </button>
-          {isGenerating && engineMode !== 'gemini_cloud' && (
+          {isGenerating && (
             <button
               type="button"
               onClick={handleCancelAi}
@@ -510,7 +520,11 @@ export function SubtitlesPanel({
             <div className="flex items-center justify-between text-[10px] text-[#8E99AA]">
               <span>Zapisywane w cache offline (PWA)</span>
               <span className="font-mono tabular-nums">
-                {formatMb(downloadProgress.loadedBytes)} / {formatMb(downloadProgress.totalBytes)}
+                {downloadProgress.totalBytes > 0
+                  ? `${formatMb(downloadProgress.loadedBytes)} / ${formatMb(downloadProgress.totalBytes)}`
+                  : downloadProgress.loadedBytes > 0
+                    ? `${formatMb(downloadProgress.loadedBytes)}`
+                    : `${downloadProgress.percent}%`}
               </span>
             </div>
           </div>

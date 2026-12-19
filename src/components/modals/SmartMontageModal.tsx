@@ -114,6 +114,8 @@ export function SmartMontageModal({
   const wasOpenRef = useRef(false);
   const prevClipIdsRef = useRef<Set<string>>(new Set());
   const appliedPlanRef = useRef(false);
+  const appliedProjectRef = useRef<ProjectState | null>(null);
+  const busyAbortRef = useRef<AbortController | null>(null);
 
   const visualClips = useMemo(
     () => project.mediaLibrary.filter((c) => c.type === 'video' || c.type === 'image'),
@@ -163,17 +165,22 @@ export function SmartMontageModal({
   const [isBusy, setIsBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [fallbackNotice, setFallbackNotice] = useState('');
   const [aiReady, setAiReady] = useState<boolean | null>(null);
 
   // Initialize once per modal open (never reset user choices when importing clips inside modal)
   useEffect(() => {
     if (!isOpen) {
+      busyAbortRef.current?.abort();
+      busyAbortRef.current = null;
       wasOpenRef.current = false;
       return;
     }
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
     appliedPlanRef.current = false;
+    appliedProjectRef.current = null;
+    setFallbackNotice('');
 
     setTargetAspect(project.settings.aspectRatio);
     if (project.settings.aspectRatio === '9:16') {
@@ -313,15 +320,23 @@ export function SmartMontageModal({
     return analysis;
   };
 
+  const handleCancelBusy = () => {
+    busyAbortRef.current?.abort();
+  };
+
   const handleGenerate = async (withFeedback = false) => {
     if (chosenClips.length === 0) {
       setErrorMsg('Wybierz lub dodaj co najmniej jedno wideo albo zdjęcie.');
       return;
     }
 
+    const controller = new AbortController();
+    busyAbortRef.current = controller;
     setErrorMsg('');
+    setFallbackNotice('');
     setIsBusy(true);
     appliedPlanRef.current = false;
+    appliedProjectRef.current = null;
     try {
       const currentTimeline =
         project.timelineItems.length > 0
@@ -354,6 +369,7 @@ export function SmartMontageModal({
       if (engineMode === 'local_ai') {
         setBusyLabel('Lokalny reżyser przygotowuje analizę kadrów...');
         const visualAnalysis = await collectLocalVisualAnalysis();
+        if (controller.signal.aborted) return;
         setBusyLabel('Układam narrację, tempo i cięcia...');
         const directorPrompt = [prompt.trim(), withFeedback ? feedback.trim() : '']
           .filter(Boolean)
@@ -404,6 +420,7 @@ export function SmartMontageModal({
 
       const extractWorker = async () => {
         while (cursor < chosenClips.length) {
+          if (controller.signal.aborted) return;
           const idx = cursor++;
           const clip = chosenClips[idx];
           setBusyLabel(`Analiza klatek (${doneCount + 1}/${chosenClips.length}): ${clip.name}`);
@@ -427,11 +444,13 @@ export function SmartMontageModal({
       };
 
       await Promise.all(Array.from({ length: workerCount }, () => extractWorker()));
+      if (controller.signal.aborted) return;
 
       setBusyLabel('Chmura Gemini analizuje kompozycję i plan montażu…');
       const res = await fetch('/api/smart-montage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           clips: results,
           currentTimeline,
@@ -458,7 +477,10 @@ export function SmartMontageModal({
       const data = (await res.json().catch(() => ({}))) as { plan?: unknown; error?: string };
       if (!res.ok || !data.plan) {
         // Graceful fallback to local smart montage if Gemini API key is missing or errored
+        const localVisualAnalysis = await collectLocalVisualAnalysis();
+        if (controller.signal.aborted) return;
         const localFallback = generateLocalSmartMontagePlan(chosenClips, currentTimeline?.items, {
+          visualAnalysis: localVisualAnalysis,
           prompt,
           pacing,
           targetAspectRatio: targetAspect,
@@ -481,6 +503,11 @@ export function SmartMontageModal({
           localFallback.muteOriginalAudio = true;
           localFallback.clips = localFallback.clips.map((c) => ({ ...c, muted: true }));
         }
+        setFallbackNotice(
+          data.error
+            ? `Chmura Gemini nie odpowiedziała (${data.error.slice(0, 70)}) — ułożono plan lokalnym reżyserem AI.`
+            : 'Chmura Gemini nie jest dostępna — ułożono plan lokalnym reżyserem AI.'
+        );
         setPlan(localFallback);
         setApplyToggles({
           applyOrderAndCuts: true,
@@ -516,8 +543,13 @@ export function SmartMontageModal({
       setStep('preview');
       if (withFeedback) setFeedback('');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Wystąpił błąd podczas generowania montażu AI.');
+      if (controller.signal.aborted) {
+        setBusyLabel('');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Wystąpił błąd podczas generowania montażu AI.');
+      }
     } finally {
+      busyAbortRef.current = null;
       setIsBusy(false);
       setBusyLabel('');
     }
@@ -526,11 +558,21 @@ export function SmartMontageModal({
   const handleApply = async () => {
     if (!plan) return;
     setErrorMsg('');
-    const nextProject = applySmartMontagePlan(project, plan, applyToggles);
+    const baseApplied =
+      appliedPlanRef.current && appliedProjectRef.current
+        ? appliedProjectRef.current
+        : applySmartMontagePlan(project, plan, applyToggles);
+    const nextProject = baseApplied;
+
     const hasSpeechSources =
       nextProject.timelineItems.some((item) => {
         const clip = clipMap.get(item.clipId);
         return clip?.type === 'video' && clip.hasAudio && !item.muted;
+      }) ||
+      (nextProject.overlayItems || []).some((ov) => {
+        if ((ov.kind !== 'pip' && ov.kind !== 'broll') || ov.muted || !ov.clipId) return false;
+        const clip = clipMap.get(ov.clipId);
+        return clip?.type === 'video' && clip.hasAudio;
       }) ||
       nextProject.audioTracks.some(
         (track) => track.trackType === 'voiceover' && !track.muted && Boolean(track.objectUrl)
@@ -540,11 +582,14 @@ export function SmartMontageModal({
       if (!appliedPlanRef.current) {
         onApplyPlanProject(nextProject);
         appliedPlanRef.current = true;
+        appliedProjectRef.current = nextProject;
       }
       onClose();
       return;
     }
 
+    const controller = new AbortController();
+    busyAbortRef.current = controller;
     setIsBusy(true);
     try {
       let generated: TextLayer[] = [];
@@ -554,8 +599,10 @@ export function SmartMontageModal({
         setBusyLabel('Gemini rozpoznaje polską mowę i synchronizuje napisy...');
         const { segments, totalDurationSec } = await transcribeProjectSubtitles(
           nextProject,
-          setBusyLabel
+          setBusyLabel,
+          controller.signal
         );
+        if (controller.signal.aborted) return;
         generated = buildSubtitleLayersFromTranscription(
           segments,
           totalDurationSec,
@@ -565,13 +612,16 @@ export function SmartMontageModal({
         setBusyLabel('Przygotowuję dźwięk z gotowego montażu...');
         const { windows, totalDurationSec } = await extractTimelineSpeechPcmWindows(
           nextProject,
-          setBusyLabel
+          setBusyLabel,
+          controller.signal
         );
+        if (controller.signal.aborted) return;
         if (windows.length > 0) {
           setBusyLabel('Whisper Large v3 Turbo rozpoznaje polską mowę...');
           const result = await runLocalWhisperInWorker('local_webgpu', windows, {
+            signal: controller.signal,
             onStatus: setBusyLabel,
-            onFallbackNotice: (notice) => setBusyLabel(notice),
+            onFallbackNotice: (notice) => setFallbackNotice(notice),
             onDownloadProgress: (progress) => {
               const file = progress.activeFile ? ` · ${progress.activeFile}` : '';
               setBusyLabel(`Pobieranie modelu Whisper: ${progress.percent}%${file}`);
@@ -591,13 +641,11 @@ export function SmartMontageModal({
       }
 
       const mergedSubtitles = mergeGeneratedSubtitleLayers(nextProject.textLayers, generated);
-      if (appliedPlanRef.current) {
-        // The plan is already on the latest project; only update its subtitle layer set.
-        onApplyPlanProject({ ...project, textLayers: mergedSubtitles });
-      } else {
-        onApplyPlanProject({ ...nextProject, textLayers: mergedSubtitles });
-        appliedPlanRef.current = true;
-      }
+      const updatedProject = { ...nextProject, textLayers: mergedSubtitles };
+      appliedProjectRef.current = updatedProject;
+      appliedPlanRef.current = true;
+      onApplyPlanProject(updatedProject);
+
       if (generated.length === 0) {
         setErrorMsg('Montaż zastosowano. Nie wykryto polskiej mowy do utworzenia napisów.');
         return;
@@ -607,13 +655,19 @@ export function SmartMontageModal({
       if (!appliedPlanRef.current) {
         onApplyPlanProject(nextProject);
         appliedPlanRef.current = true;
+        appliedProjectRef.current = nextProject;
       }
-      setErrorMsg(
-        err instanceof Error
-          ? `Montaż zastosowano, ale generowanie napisów nie powiodło się: ${err.message}`
-          : 'Montaż zastosowano, ale nie udało się wygenerować napisów.'
-      );
+      if (controller.signal.aborted) {
+        setErrorMsg('Montaż zastosowano, ale generowanie napisów AI zostało anulowane. Możesz ponowić lub zamknąć okno.');
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? `Montaż zastosowano, ale generowanie napisów nie powiodło się: ${err.message}`
+            : 'Montaż zastosowano, ale nie udało się wygenerować napisów.'
+        );
+      }
     } finally {
+      busyAbortRef.current = null;
       setIsBusy(false);
       setBusyLabel('');
     }
@@ -728,6 +782,13 @@ export function SmartMontageModal({
             </div>
           )}
 
+
+          {fallbackNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 flex items-start gap-2.5 text-amber-200">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{fallbackNotice}</span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="rounded-xl bg-rose-500/12 border border-rose-500/35 p-3 flex items-start gap-2.5 text-rose-200">
@@ -1334,9 +1395,18 @@ export function SmartMontageModal({
         {/* Sticky Footer */}
         <div className="px-3 sm:px-5 py-3 border-t border-white/[0.08] bg-[#14161A] flex items-center justify-between gap-2 sm:gap-3 pb-safe shrink-0">
           {isBusy ? (
-            <div className="flex items-center gap-2.5 text-xs text-[#2DD4DF] min-w-0">
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              <span className="truncate">{busyLabel || 'Przetwarzanie…'}</span>
+            <div className="flex items-center justify-between gap-3 w-full min-w-0">
+              <div className="flex items-center gap-2.5 text-xs text-[#2DD4DF] min-w-0">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span className="truncate">{busyLabel || 'Przetwarzanie…'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelBusy}
+                className="h-9 px-3 rounded-lg bg-[#1D2026] hover:bg-rose-500/20 border border-white/[0.1] text-xs font-medium text-[#F5F7FA] hover:text-rose-200 shrink-0 cursor-pointer transition-colors"
+              >
+                Anuluj
+              </button>
             </div>
           ) : step === 'preview' ? (
             <>

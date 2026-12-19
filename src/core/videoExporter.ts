@@ -1487,14 +1487,66 @@ export async function renderProjectThumbnailToBlob(
           } catch {}
         }
       }
+
+      if (project.settings.colorGrade.vignette > 0) {
+        const vAlpha = (project.settings.colorGrade.vignette / 100) * 0.78;
+        const grad = ctx.createRadialGradient(
+          width / 2,
+          height / 2,
+          Math.min(width, height) * 0.28,
+          width / 2,
+          height / 2,
+          Math.max(width, height) * 0.72
+        );
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, `rgba(0,0,0,${vAlpha.toFixed(3)})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      // Draw active titleCard / outroCard for thumbnail parity
+      if (activeItem.titleCard && itemOffset < activeItem.titleCard.duration) {
+        drawAnimatedCardOnCanvas(ctx, activeItem.titleCard, itemOffset, width, height);
+      }
+      if (
+        activeItem.outroCard &&
+        itemOffset >= activeItem.duration - activeItem.outroCard.duration
+      ) {
+        const outroElapsed = itemOffset - (activeItem.duration - activeItem.outroCard.duration);
+        drawAnimatedCardOnCanvas(ctx, activeItem.outroCard, Math.max(0, outroElapsed), width, height);
+      }
     }
   }
 
-  // Draw overlay items
-  const overlays = project.overlayItems || [];
+  // Draw V2 overlay items with proper (ctx, ov, elapsedSec, width, height, sourceEl) signature
+  const overlays = [...(project.overlayItems || [])].sort(
+    (a, b) => a.timelineStart - b.timelineStart
+  );
   for (const ov of overlays) {
-    if (safeT >= ov.timelineStart && safeT < ov.timelineStart + ov.duration) {
-      drawOverlayItemOnCanvas(ctx, ov, width, height, safeT);
+    if (safeT < ov.timelineStart || safeT >= ov.timelineStart + ov.duration) continue;
+    const ovElapsed = Math.max(0, safeT - ov.timelineStart);
+    let ovSourceEl: HTMLImageElement | HTMLVideoElement | undefined;
+    if ((ov.kind === 'pip' || ov.kind === 'broll') && ov.clipId) {
+      const ovClip = clipMap.get(ov.clipId);
+      if (ovClip?.type === 'image') {
+        const src = ovClip.objectUrl || ovClip.thumbnailUrl;
+        if (src) ovSourceEl = (await loadImage(src)) || undefined;
+      } else if (ovClip?.type === 'video' && ovClip.objectUrl) {
+        const ovVid = await loadVideo(ovClip.objectUrl);
+        if (ovVid) {
+          const ovTargetSec = (ov.sourceStart ?? 0) + ovElapsed;
+          await seekVideo(ovVid, ovTargetSec, 650);
+          ovSourceEl = ovVid;
+        }
+      }
+    }
+    drawOverlayItemOnCanvas(ctx, ov, ovElapsed, width, height, ovSourceEl);
+    if (ovSourceEl instanceof HTMLVideoElement) {
+      try {
+        ovSourceEl.pause();
+        ovSourceEl.removeAttribute('src');
+        ovSourceEl.load();
+      } catch {}
     }
   }
 

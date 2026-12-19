@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TextLayer } from '../types/project';
 import {
+  filterPhantomWhisperWindowWords,
+  isPhantomWhisperTranscript,
   mapWhisperWordsToTextLayers,
   mergeGeneratedSubtitleLayers,
   mergeAdjacentVadWindows,
@@ -164,4 +166,62 @@ test('mergeGeneratedSubtitleLayers replaces old AI cues, preserves manual captio
   ]);
   assert.equal(result[0].text, 'Ręcznie poprawiony napis');
   assert.equal(result[2].timelineStart, 20);
+});
+
+test('mergeWhisperChunksToWords strips non-speech tags and filters phantom Whisper hallucinations & token loops', () => {
+  const onlyMusic = mergeWhisperChunksToWords(
+    [{ text: ' [muzyka] ♪ (śmiech) ', timestamp: [0.1, 1.8] }],
+    0,
+    2.5
+  );
+  assert.deepEqual(onlyMusic, []);
+
+  const boilerplate = mergeWhisperChunksToWords(
+    [{ text: 'Napisy stworzone przez społeczność Amara.org', timestamp: [0.2, 2.2] }],
+    5,
+    3.0
+  );
+  assert.deepEqual(boilerplate, []);
+  assert.equal(isPhantomWhisperTranscript('Dziękuję za uwagę.'), true);
+
+  const looped = mergeWhisperChunksToWords(
+    [
+      { text: 'a', timestamp: [0.1, 0.2] },
+      { text: 'a', timestamp: [0.2, 0.3] },
+      { text: 'a', timestamp: [0.3, 0.4] },
+      { text: 'a', timestamp: [0.4, 0.5] },
+      { text: 'a', timestamp: [0.5, 0.6] }
+    ],
+    2,
+    1.5
+  );
+  assert.deepEqual(looped, []);
+
+  const mixed = mergeWhisperChunksToWords(
+    [
+      { text: '[muzyka] Dzień', timestamp: [0.1, 0.6] },
+      { text: 'dobry', timestamp: [0.65, 1.1] },
+      { text: '(oklaski)!', timestamp: [1.15, 1.4] }
+    ],
+    1.0,
+    2.0
+  );
+  assert.deepEqual(
+    mixed.map((w) => w.text),
+    ['Dzień', 'dobry!']
+  );
+
+  const dedupedLoop = filterPhantomWhisperWindowWords([
+    { text: 'Super', startSec: 1.0, endSec: 1.2 },
+    { text: 'film,', startSec: 1.2, endSec: 1.5 },
+    { text: 'no', startSec: 1.5, endSec: 1.7 },
+    { text: 'no', startSec: 1.7, endSec: 1.9 },
+    { text: 'no', startSec: 1.9, endSec: 2.1 },
+    { text: 'no', startSec: 2.1, endSec: 2.3 },
+    { text: 'ciekawe.', startSec: 2.3, endSec: 2.7 }
+  ]);
+  assert.deepEqual(
+    dedupedLoop.map((w) => w.text),
+    ['Super', 'film,', 'no', 'no', 'ciekawe.']
+  );
 });

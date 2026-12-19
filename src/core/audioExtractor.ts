@@ -1,6 +1,7 @@
-import type { ProjectState, SubtitleStyle, TextLayer } from '../types/project';
-import { getSubtitleStylePalette, roundTime } from './timelineEngine';
+import type { OverlayItem, ProjectState, SubtitleStyle, TextLayer } from '../types/project';
+import { getSoloAudioTrackIds, getSubtitleStylePalette, roundTime } from './timelineEngine';
 import {
+  filterPhantomWhisperWindowWords,
   mergeAdjacentVadWindows,
   WHISPER_SAMPLE_RATE,
   type ExtractedSpeechPcmWindow
@@ -204,11 +205,19 @@ interface RenderedPcmChunk {
   speechWindows: SpeechWindow[];
 }
 
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw new Error('Operacja została anulowana.');
+  }
+}
+
 async function renderTimelineSpeechPcmBlocks(
   project: ProjectState,
   onStatus?: (label: string) => void,
-  chunkDurationSec = 240
+  chunkDurationSec = 240,
+  signal?: AbortSignal
 ): Promise<{ blocks: RenderedPcmChunk[]; totalDurationSec: number; totalSources: number }> {
+  throwIfAborted(signal);
   if (typeof AudioContext === 'undefined' || typeof OfflineAudioContext === 'undefined') {
     throw new Error('Twoja przeglądarka nie obsługuje ekstrakcji ścieżki dźwiękowej WebAudio.');
   }
@@ -223,7 +232,11 @@ async function renderTimelineSpeechPcmBlocks(
     (max, tr) => Math.max(max, tr.timelineStart + tr.duration),
     0
   );
-  const totalDuration = Math.max(timelineDur, audioDur);
+  const overlayDur = (project.overlayItems || []).reduce(
+    (max, ov) => Math.max(max, ov.timelineStart + ov.duration),
+    0
+  );
+  const totalDuration = Math.max(timelineDur, audioDur, overlayDur);
 
   if (totalDuration <= 0.2) {
     throw new Error('Dodaj najpierw film wideo z dźwiękiem lub nagranie audio na oś czasu.');
@@ -235,42 +248,68 @@ async function renderTimelineSpeechPcmBlocks(
 
   const decodeFromUrl = async (url: string): Promise<AudioBuffer | null> => {
     if (!url) return null;
+    throwIfAborted(signal);
     if (decodedCache.has(url)) return decodedCache.get(url) || null;
     try {
-      const resp = await fetch(url);
+      const resp = await fetch(url, { signal });
       const arr = await resp.arrayBuffer();
+      throwIfAborted(signal);
       const buf = await decodeCtx.decodeAudioData(arr);
       decodedCache.set(url, buf);
       return buf;
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       decodedCache.set(url, null);
       return null;
     }
   };
 
   try {
+    const soloAudioIds = getSoloAudioTrackIds(project.audioTracks);
+    const includeVideoLayerAudio = soloAudioIds.size === 0;
+
     const videoEntries: Array<{
       item: (typeof sortedItems)[number];
       buffer: AudioBuffer;
     }> = [];
-    for (const item of sortedItems) {
-      if (item.muted) continue;
-      const clip = clipMap.get(item.clipId);
-      if (!clip || clip.type !== 'video' || !clip.objectUrl) continue;
-      const buf = await decodeFromUrl(clip.objectUrl);
-      if (buf) videoEntries.push({ item, buffer: buf });
+    if (includeVideoLayerAudio) {
+      for (const item of sortedItems) {
+        if (item.muted) continue;
+        const clip = clipMap.get(item.clipId);
+        if (!clip || clip.type !== 'video' || !clip.objectUrl) continue;
+        const buf = await decodeFromUrl(clip.objectUrl);
+        if (buf) videoEntries.push({ item, buffer: buf });
+      }
     }
 
-    // Prioritize speech tracks: when video clips contain audio, include voiceover tracks (A2)
-    // and ignore background music/SFX so music does not drown out spoken dialogue.
-    const candidateAudioTracks = project.audioTracks.filter(
-      (tr) => !tr.muted && tr.objectUrl && tr.trackType !== 'sfx'
-    );
+    const overlayVideoEntries: Array<{
+      overlay: OverlayItem;
+      buffer: AudioBuffer;
+    }> = [];
+    if (includeVideoLayerAudio) {
+      for (const ov of project.overlayItems || []) {
+        if ((ov.kind !== 'pip' && ov.kind !== 'broll') || ov.muted || !ov.clipId) continue;
+        const clip = clipMap.get(ov.clipId);
+        if (!clip || clip.type !== 'video' || !clip.objectUrl) continue;
+        const buf = await decodeFromUrl(clip.objectUrl);
+        if (buf) overlayVideoEntries.push({ overlay: ov, buffer: buf });
+      }
+    }
+
+    // Prioritize speech tracks: respect Solo A1/A2 if active; otherwise when video clips contain audio,
+    // include voiceover tracks (A2) and ignore background music/SFX so music does not drown dialogue.
+    const candidateAudioTracks = project.audioTracks.filter((tr) => {
+      if (tr.muted || !tr.objectUrl || tr.trackType === 'sfx') return false;
+      if (soloAudioIds.size > 0) return soloAudioIds.has(tr.id);
+      return true;
+    });
     const hasVoiceover = candidateAudioTracks.some((tr) => tr.trackType === 'voiceover');
     const prioritizedTracks =
-      videoEntries.length > 0 || hasVoiceover
-        ? candidateAudioTracks.filter((tr) => tr.trackType === 'voiceover')
-        : candidateAudioTracks;
+      soloAudioIds.size > 0
+        ? candidateAudioTracks
+        : videoEntries.length > 0 || overlayVideoEntries.length > 0 || hasVoiceover
+          ? candidateAudioTracks.filter((tr) => tr.trackType === 'voiceover')
+          : candidateAudioTracks;
 
     const audioEntries: Array<{
       track: (typeof prioritizedTracks)[number];
@@ -281,7 +320,7 @@ async function renderTimelineSpeechPcmBlocks(
       if (buf) audioEntries.push({ track: tr, buffer: buf });
     }
 
-    if (videoEntries.length === 0 && audioEntries.length === 0) {
+    if (videoEntries.length === 0 && overlayVideoEntries.length === 0 && audioEntries.length === 0) {
       throw new Error(
         'Brak ścieżki dźwiękowej w aktywnych filmach ani nagraniach audio. Upewnij się, że film ma dźwięk lub nagraj lektora.'
       );
@@ -294,6 +333,7 @@ async function renderTimelineSpeechPcmBlocks(
     let totalSources = 0;
 
     for (let c = 0; c < totalChunks; c++) {
+      throwIfAborted(signal);
       const chunkStart = c * safeChunkLen;
       const chunkEnd = Math.min(totalDuration, chunkStart + safeChunkLen);
       const chunkDur = chunkEnd - chunkStart;
@@ -347,6 +387,35 @@ async function renderTimelineSpeechPcmBlocks(
         }
       }
 
+      for (const { overlay, buffer } of overlayVideoEntries) {
+        const ovEnd = overlay.timelineStart + overlay.duration;
+        if (ovEnd <= chunkStart || overlay.timelineStart >= chunkEnd) continue;
+
+        const overlapStart = Math.max(chunkStart, overlay.timelineStart);
+        const overlapEnd = Math.min(chunkEnd, ovEnd);
+        const overlapDur = overlapEnd - overlapStart;
+        if (overlapDur <= 0.05) continue;
+
+        const offsetInSource = Math.max(
+          0,
+          (overlay.sourceStart ?? 0) + (overlapStart - overlay.timelineStart)
+        );
+        if (offsetInSource >= buffer.duration - 0.04) continue;
+
+        const src = offline.createBufferSource();
+        src.buffer = buffer;
+        const gain = offline.createGain();
+        gain.gain.value = Math.max(0.1, Math.min(1.5, overlay.volume ?? 1));
+        src.connect(gain);
+        gain.connect(highpass);
+
+        const playDur = Math.min(buffer.duration - offsetInSource, overlapDur);
+        if (playDur > 0.05) {
+          src.start(overlapStart - chunkStart, offsetInSource, playDur);
+          chunkSourceCount++;
+        }
+      }
+
       for (const { track, buffer } of audioEntries) {
         const trEnd = track.timelineStart + Math.min(buffer.duration, track.duration);
         if (trEnd <= chunkStart || track.timelineStart >= chunkEnd) continue;
@@ -374,6 +443,7 @@ async function renderTimelineSpeechPcmBlocks(
       totalSources += chunkSourceCount;
 
       const renderedBuffer = await offline.startRendering();
+      throwIfAborted(signal);
       const channelData = new Float32Array(renderedBuffer.getChannelData(0));
       const speechWindows = detectSpeechWindowsFromPcm(channelData, sampleRate, 0);
 
@@ -398,12 +468,14 @@ async function renderTimelineSpeechPcmBlocks(
  */
 export async function extractTimelineSpeechPcmWindows(
   project: ProjectState,
-  onStatus?: (label: string) => void
+  onStatus?: (label: string) => void,
+  signal?: AbortSignal
 ): Promise<{ windows: ExtractedSpeechPcmWindow[]; totalDurationSec: number; sourceCount: number }> {
   const { blocks, totalDurationSec, totalSources } = await renderTimelineSpeechPcmBlocks(
     project,
     onStatus,
-    240
+    240,
+    signal
   );
 
   const windows: ExtractedSpeechPcmWindow[] = [];
@@ -434,16 +506,19 @@ export async function extractTimelineSpeechPcmWindows(
 export async function extractTimelineSpeechAudioChunks(
   project: ProjectState,
   onStatus?: (label: string) => void,
-  chunkDurationSec = 240
+  chunkDurationSec = 240,
+  signal?: AbortSignal
 ): Promise<{ chunks: ExtractedSpeechResult[]; totalDurationSec: number }> {
   const { blocks, totalDurationSec } = await renderTimelineSpeechPcmBlocks(
     project,
     onStatus,
-    chunkDurationSec
+    chunkDurationSec,
+    signal
   );
 
   const chunks: ExtractedSpeechResult[] = [];
   for (const block of blocks) {
+    throwIfAborted(signal);
     const wavBlob = encodeMonoPcmToWavBlob(block.samples, WHISPER_SAMPLE_RATE);
     const audioBase64 = await blobToBase64(wavBlob);
     chunks.push({
@@ -461,9 +536,10 @@ export async function extractTimelineSpeechAudioChunks(
 
 export async function extractTimelineSpeechAudio(
   project: ProjectState,
-  onStatus?: (label: string) => void
+  onStatus?: (label: string) => void,
+  signal?: AbortSignal
 ): Promise<ExtractedSpeechResult> {
-  const { chunks } = await extractTimelineSpeechAudioChunks(project, onStatus, 240);
+  const { chunks } = await extractTimelineSpeechAudioChunks(project, onStatus, 240, signal);
   if (chunks.length === 0) {
     throw new Error(
       'Brak ścieżki dźwiękowej w aktywnych filmach ani nagraniach audio. Upewnij się, że film ma dźwięk lub nagraj lektora.'
@@ -478,15 +554,22 @@ export async function extractTimelineSpeechAudio(
  */
 export async function transcribeProjectSubtitles(
   project: ProjectState,
-  onStatus?: (label: string) => void
+  onStatus?: (label: string) => void,
+  signal?: AbortSignal
 ): Promise<{ segments: TranscribedSegmentInput[]; totalDurationSec: number }> {
-  const { chunks, totalDurationSec } = await extractTimelineSpeechAudioChunks(project, onStatus, 240);
+  const { chunks, totalDurationSec } = await extractTimelineSpeechAudioChunks(
+    project,
+    onStatus,
+    240,
+    signal
+  );
   if (chunks.length === 0) {
     return { segments: [], totalDurationSec };
   }
 
   const allSegments: TranscribedSegmentInput[] = [];
   for (let i = 0; i < chunks.length; i++) {
+    throwIfAborted(signal);
     const chunk = chunks[i];
     onStatus?.(
       chunks.length > 1
@@ -497,6 +580,7 @@ export async function transcribeProjectSubtitles(
     const res = await fetch('/api/transcribe-subtitles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         audioBase64: chunk.audioBase64,
         mimeType: chunk.mimeType,
@@ -517,10 +601,18 @@ export async function transcribeProjectSubtitles(
         Number.isFinite(seg.startSec) &&
         Number.isFinite(seg.endSec)
       ) {
+        const cleanedWords = filterPhantomWhisperWindowWords([
+          {
+            text: seg.text,
+            startSec: Number(seg.startSec),
+            endSec: Number(seg.endSec)
+          }
+        ]);
+        if (cleanedWords.length === 0) continue;
         allSegments.push({
           startSec: roundTime(chunk.offsetSec + Number(seg.startSec)),
           endSec: roundTime(chunk.offsetSec + Number(seg.endSec)),
-          text: seg.text
+          text: cleanedWords[0].text
         });
       }
     }
