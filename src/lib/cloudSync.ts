@@ -458,6 +458,28 @@ export async function loadCloudProject(projectId: string): Promise<ProjectState 
   }
 }
 
+async function deleteOwnedSubcollectionDocuments(
+  uid: string,
+  projectId: string,
+  subcollectionName: 'sequences' | 'mediaMeta' | 'exports'
+): Promise<void> {
+  const path = collection(db, 'users', uid, 'projects', projectId, subcollectionName);
+  const pageSize = 400;
+  while (true) {
+    const snapshot = await getDocs(
+      query(path, where('ownerId', '==', uid), limit(pageSize))
+    );
+    if (snapshot.empty) return;
+
+    const batch = writeBatch(db);
+    snapshot.docs.forEach((entry) => batch.delete(entry.ref));
+    await batch.commit();
+
+    // Continue until the subcollection is empty. This also handles older projects
+    // whose export history grew beyond the current UI's visible limit.
+  }
+}
+
 export async function deleteCloudProject(projectId: string): Promise<void> {
   const user = auth.currentUser;
   if (!user) return;
@@ -465,6 +487,11 @@ export async function deleteCloudProject(projectId: string): Promise<void> {
   const safeProjId = safeId(projectId, 'proj');
   const projectPath = `users/${uid}/projects/${safeProjId}`;
   try {
+    // Deleting a Firestore parent document does not delete its subcollections.
+    // Remove all project-owned metadata first, then remove the root document.
+    await deleteOwnedSubcollectionDocuments(uid, safeProjId, 'sequences');
+    await deleteOwnedSubcollectionDocuments(uid, safeProjId, 'mediaMeta');
+    await deleteOwnedSubcollectionDocuments(uid, safeProjId, 'exports');
     await deleteDoc(doc(db, 'users', uid, 'projects', safeProjId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, projectPath);
