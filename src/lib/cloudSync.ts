@@ -27,6 +27,7 @@ import type {
   TimelineItem
 } from '../types/project';
 import {
+  flushActiveSequence,
   getTotalTimelineDuration,
   migrateProjectToLatest,
   sanitizeProjectForStorage
@@ -36,6 +37,12 @@ import {
   resolveBundledSampleThumbnailUrl
 } from '../core/demoProject';
 import { getOrCreateSfxWavUrl } from '../core/sfxLibrary';
+import {
+  findStaleCloudDocumentIds,
+  getCloudProjectSyncLimitIssues
+} from '../core/cloudProjectSync';
+
+const projectSyncQueues = new Map<string, Promise<void>>();
 
 function safeId(raw: string, fallbackPrefix: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
@@ -160,25 +167,49 @@ function stripTextForCloud(layer: TextLayer) {
   };
 }
 
-export async function syncProjectToCloud(project: ProjectState): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
-  const uid = user.uid;
+async function performProjectSyncToCloud(project: ProjectState, uid: string): Promise<void> {
   const projectId = safeId(project.id, 'proj');
   const projectPath = `users/${uid}/projects/${projectId}`;
+  const sanitized = sanitizeProjectForStorage(project);
+  const clean: ProjectState = {
+    ...sanitized,
+    sequences: flushActiveSequence(sanitized)
+  };
+  const limitIssues = getCloudProjectSyncLimitIssues(clean);
+  if (limitIssues.length > 0) {
+    throw new Error(
+      `Nie zsynchronizowano projektu „${clean.name}”, ponieważ przekracza limity pamięci chmurowej: ${limitIssues.join('; ')}. Usuń zbędne elementy albo podziel projekt na mniejsze części. Żadne elementy nie zostały po cichu pominięte.`
+    );
+  }
 
-  const clean = sanitizeProjectForStorage(project);
   const totalDurationSec = Number(getTotalTimelineDuration(clean.timelineItems).toFixed(2));
   const projectRef = doc(db, 'users', uid, 'projects', projectId);
 
   try {
-    const existingSnap = await getDoc(projectRef);
+    const [existingSnap, existingSeqSnap, existingMediaSnap] = await Promise.all([
+      getDoc(projectRef),
+      getDocs(
+        query(
+          collection(db, 'users', uid, 'projects', projectId, 'sequences'),
+          where('ownerId', '==', uid),
+          limit(100)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'users', uid, 'projects', projectId, 'mediaMeta'),
+          where('ownerId', '==', uid),
+          limit(500)
+        )
+      )
+    ]);
+
     const basePayload: Record<string, unknown> = {
       ownerId: uid,
       name: clampString(clean.name, 120, 'Nowy Projekt'),
       activeSequenceId: safeId(clean.activeSequenceId, 'seq'),
       aspectRatio: clean.settings.aspectRatio,
-      clipCount: Math.min(2000, clean.mediaLibrary.length),
+      clipCount: clean.mediaLibrary.length,
       totalDurationSec: Math.min(86400, Math.max(0, totalDurationSec)),
       settings: clean.settings,
       updatedAt: serverTimestamp()
@@ -187,18 +218,24 @@ export async function syncProjectToCloud(project: ProjectState): Promise<void> {
       basePayload.driveFolderId = clampString(clean.driveFolderId, 200);
     }
 
-    if (existingSnap.exists()) {
-      await setDoc(projectRef, { ...basePayload, createdAt: existingSnap.data().createdAt });
-    } else {
-      await setDoc(projectRef, { ...basePayload, createdAt: serverTimestamp() });
-    }
-
+    // One batch keeps the project root and both metadata collections consistent.
+    // Previously the root was written separately and removed clips/sequences were
+    // never deleted, so stale entries reappeared after the next cloud restore.
     const batch = writeBatch(db);
-    const seqs = clean.sequences.slice(0, 20);
+    batch.set(projectRef, {
+      ...basePayload,
+      createdAt: existingSnap.exists()
+        ? existingSnap.data().createdAt || serverTimestamp()
+        : serverTimestamp()
+    });
+
+    const seqs = clean.sequences;
+    const retainedSequenceIds = seqs.map((sequence) => safeId(sequence.id, 'seq'));
+    const existingSequences = new Map(existingSeqSnap.docs.map((snapshot) => [snapshot.id, snapshot]));
     for (const seq of seqs) {
       const seqId = safeId(seq.id, 'seq');
       const seqRef = doc(db, 'users', uid, 'projects', projectId, 'sequences', seqId);
-      const existingSeq = await getDoc(seqRef);
+      const existingSeq = existingSequences.get(seqId);
       const seqPayload = {
         ownerId: uid,
         projectId,
@@ -206,18 +243,26 @@ export async function syncProjectToCloud(project: ProjectState): Promise<void> {
         aspectRatio: seq.aspectRatio,
         targetResolution: seq.targetResolution,
         targetFps: seq.targetFps,
-        timelineItems: seq.timelineItems.slice(0, 250).map(stripItemForCloud),
-        overlayItems: (seq.overlayItems || []).slice(0, 200).map(stripOverlayForCloud),
-        audioTracks: seq.audioTracks.slice(0, 50).map(stripAudioForCloud),
-        textLayers: seq.textLayers.slice(0, 400).map(stripTextForCloud),
-        createdAt: existingSeq.exists() ? existingSeq.data().createdAt : serverTimestamp(),
+        timelineItems: seq.timelineItems.map(stripItemForCloud),
+        overlayItems: (seq.overlayItems || []).map(stripOverlayForCloud),
+        audioTracks: seq.audioTracks.map(stripAudioForCloud),
+        textLayers: seq.textLayers.map(stripTextForCloud),
+        createdAt: existingSeq?.data().createdAt || serverTimestamp(),
         updatedAt: serverTimestamp()
       };
       batch.set(seqRef, seqPayload);
     }
 
-    const mediaSlice = clean.mediaLibrary.slice(0, 120);
-    for (const clip of mediaSlice) {
+    const staleSequenceIds = findStaleCloudDocumentIds(
+      existingSeqSnap.docs.map((snapshot) => snapshot.id),
+      retainedSequenceIds
+    );
+    for (const staleId of staleSequenceIds) {
+      batch.delete(doc(db, 'users', uid, 'projects', projectId, 'sequences', staleId));
+    }
+
+    const retainedMediaIds = clean.mediaLibrary.map((clip) => safeId(clip.id, 'clip'));
+    for (const clip of clean.mediaLibrary) {
       const clipId = safeId(clip.id, 'clip');
       const clipRef = doc(db, 'users', uid, 'projects', projectId, 'mediaMeta', clipId);
       const metaPayload: Record<string, unknown> = {
@@ -240,10 +285,40 @@ export async function syncProjectToCloud(project: ProjectState): Promise<void> {
       batch.set(clipRef, metaPayload);
     }
 
+    const staleMediaIds = findStaleCloudDocumentIds(
+      existingMediaSnap.docs.map((snapshot) => snapshot.id),
+      retainedMediaIds
+    );
+    for (const staleId of staleMediaIds) {
+      batch.delete(doc(db, 'users', uid, 'projects', projectId, 'mediaMeta', staleId));
+    }
+
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, projectPath);
   }
+}
+
+/**
+ * Serializes writes for the same project so a slower, older autosave cannot
+ * finish after a newer manual save and roll the cloud project backwards.
+ */
+export function syncProjectToCloud(project: ProjectState): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return Promise.resolve();
+
+  const uid = user.uid;
+  const projectId = safeId(project.id, 'proj');
+  const queueKey = `${uid}/${projectId}`;
+  const previous = projectSyncQueues.get(queueKey) || Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(() => performProjectSyncToCloud(project, uid));
+
+  projectSyncQueues.set(queueKey, next);
+  return next.finally(() => {
+    if (projectSyncQueues.get(queueKey) === next) projectSyncQueues.delete(queueKey);
+  });
 }
 
 export async function listCloudProjects(): Promise<CloudProjectSummary[]> {
