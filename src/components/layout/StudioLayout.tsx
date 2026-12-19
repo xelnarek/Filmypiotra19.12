@@ -341,19 +341,6 @@ export function StudioLayout({
             <span className="hidden sm:inline font-mono tabular-nums text-[11px]">{saveLabel}</span>
           </button>
 
-          {activeTab !== 'export' && (
-            <button
-              type="button"
-              onClick={() => onTabChange('export')}
-              aria-label="Eksportuj projekt"
-              title="Eksportuj gotowy film"
-              className="hidden sm:flex h-8 px-3 rounded-lg bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#061517] text-xs font-bold active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
-            >
-              <Download className="w-3.5 h-3.5 stroke-[2.4]" />
-              <span>Eksportuj</span>
-            </button>
-          )}
-
           {/* Mobile compact right-side utilities popover (Formaty / Dysk Google / Zainstaluj) */}
           <div ref={moreMenuRef} className="relative 2xl:hidden">
             <button
