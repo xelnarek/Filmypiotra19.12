@@ -198,6 +198,17 @@ export function ExportView({
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const thumbRequestIdRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      // Leaving the export screen must not leave a background canvas render
+      // consuming CPU/GPU and media memory.
+      abortRef.current?.abort();
+      thumbRequestIdRef.current += 1;
+    },
+    []
+  );
 
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -480,6 +491,7 @@ export function ExportView({
 
   const captureThumbnailFrame = async (targetSec: number) => {
     if (project.timelineItems.length === 0) return;
+    const requestId = ++thumbRequestIdRef.current;
     setIsCapturingThumb(true);
     try {
       const snap = await renderProjectThumbnailToBlob(project, targetSec, {
@@ -487,11 +499,17 @@ export function ExportView({
         includeLetterbox,
         quality: 0.9
       });
-      setThumbDataUrl(snap.dataUrl);
+      // Slider changes can start a newer snapshot before an older render ends.
+      // Only the most recent request is allowed to replace the preview.
+      if (requestId === thumbRequestIdRef.current) {
+        setThumbDataUrl(snap.dataUrl);
+      }
     } catch {
       // Non-blocking thumbnail snapshot
     } finally {
-      setIsCapturingThumb(false);
+      if (requestId === thumbRequestIdRef.current) {
+        setIsCapturingThumb(false);
+      }
     }
   };
 
