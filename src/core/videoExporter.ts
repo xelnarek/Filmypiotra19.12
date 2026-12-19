@@ -7,7 +7,8 @@ import {
   getAudioTrackDuckFactor,
   getResolutionDimensions,
   getSubtitleStylePalette,
-  getTotalTimelineDuration
+  getTotalTimelineDuration,
+  isWordSyncedSubtitleStyle
 } from './timelineEngine';
 import { getOrCreateSfxWavUrl } from './sfxLibrary';
 import { drawAnimatedCardOnCanvas, drawOverlayItemOnCanvas } from './overlayRenderer';
@@ -1002,7 +1003,7 @@ export async function renderProjectToVideo(
           }
         }
 
-        if (sub.style === 'karaoke') {
+        if (isWordSyncedSubtitleStyle(sub.style)) {
           const activeWordIdx = computeKaraokeWordIndexForLayer(sub, safeT);
           let globalWordCursor = 0;
 
@@ -1018,15 +1019,78 @@ export async function renderProjectToVideo(
               const word = words[wi];
               const isHighlighted = globalWordCursor === activeWordIdx;
               const isPast = globalWordCursor < activeWordIdx;
-              ctx.shadowColor = 'rgba(0,0,0,0.8)';
-              ctx.shadowBlur = 4;
-              ctx.fillStyle = isHighlighted
-                ? palette.activeWordColor
-                : isPast
-                  ? '#FFFFFF'
-                  : palette.textColor;
-              ctx.fillText(word, cursorX, ly);
-              cursorX += ctx.measureText(word).width + spaceW;
+              const wordW = ctx.measureText(word).width;
+
+              if (sub.style === 'youtube_block' && isHighlighted) {
+                // MrBeast / YouTube Shorts style bright yellow badge
+                const bPadX = Math.round(fontPx * 0.22);
+                const bPadY = Math.round(fontPx * 0.12);
+                ctx.save();
+                ctx.fillStyle = '#FFD600';
+                ctx.shadowColor = 'rgba(0,0,0,0.45)';
+                ctx.shadowBlur = 4;
+                ctx.beginPath();
+                ctx.roundRect(
+                  cursorX - bPadX,
+                  ly - fontPx * 0.88,
+                  wordW + bPadX * 2,
+                  fontPx * 1.08,
+                  Math.round(fontPx * 0.2)
+                );
+                ctx.fill();
+                ctx.restore();
+
+                ctx.save();
+                ctx.fillStyle = '#000000';
+                ctx.shadowColor = 'transparent';
+                ctx.fillText(word, cursorX, ly);
+                ctx.restore();
+              } else if (sub.style === 'tiktok_bounce' && isHighlighted) {
+                // TikTok energetic pop/bounce with bold outline
+                ctx.save();
+                const wordCenter = cursorX + wordW / 2;
+                ctx.translate(wordCenter, ly - fontPx * 0.35);
+                ctx.scale(1.16, 1.16);
+                ctx.translate(-wordCenter, -(ly - fontPx * 0.35));
+                ctx.lineWidth = Math.max(3, Math.round(fontPx * 0.16));
+                ctx.lineJoin = 'round';
+                ctx.strokeStyle = '#000000';
+                ctx.strokeText(word, cursorX, ly);
+                ctx.fillStyle = '#FFE600';
+                ctx.shadowColor = 'rgba(0,0,0,0.95)';
+                ctx.shadowBlur = 4;
+                ctx.fillText(word, cursorX, ly);
+                ctx.restore();
+              } else if (sub.style === 'tiktok_bounce') {
+                ctx.save();
+                ctx.lineWidth = Math.max(2, Math.round(fontPx * 0.12));
+                ctx.lineJoin = 'round';
+                ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+                ctx.strokeText(word, cursorX, ly);
+                ctx.fillStyle = isPast ? '#FFFFFF' : 'rgba(255,255,255,0.82)';
+                ctx.fillText(word, cursorX, ly);
+                ctx.restore();
+              } else if (sub.style === 'reel_glow' && isHighlighted) {
+                // Neon electric glow bloom
+                ctx.save();
+                ctx.shadowColor = '#00F0FF';
+                ctx.shadowBlur = 14;
+                ctx.fillStyle = '#00F0FF';
+                ctx.fillText(word, cursorX, ly);
+                ctx.fillText(word, cursorX, ly);
+                ctx.restore();
+              } else {
+                ctx.shadowColor = 'rgba(0,0,0,0.8)';
+                ctx.shadowBlur = 4;
+                ctx.fillStyle = isHighlighted
+                  ? palette.activeWordColor
+                  : isPast
+                    ? '#FFFFFF'
+                    : palette.textColor;
+                ctx.fillText(word, cursorX, ly);
+              }
+
+              cursorX += wordW + spaceW;
               globalWordCursor++;
             }
           });
@@ -1235,4 +1299,331 @@ export async function renderProjectToVideo(
       wakeLock = null;
     }
   }
+}
+
+export interface RenderThumbnailOptions {
+  width?: number;
+  height?: number;
+  mimeType?: 'image/jpeg' | 'image/png';
+  quality?: number;
+  includeSubtitles?: boolean;
+  includeLetterbox?: boolean;
+}
+
+export interface RenderThumbnailResult {
+  blob: Blob;
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * Renders a single high-resolution frame from the project sequence as an image (JPEG/PNG)
+ * for use as video cover, YouTube/TikTok thumbnail, or poster frame.
+ */
+export async function renderProjectThumbnailToBlob(
+  project: ProjectState,
+  timeSec: number,
+  options: RenderThumbnailOptions = {}
+): Promise<RenderThumbnailResult> {
+  const sortedItems = [...project.timelineItems].sort((a, b) => a.timelineStart - b.timelineStart);
+  if (sortedItems.length === 0) {
+    throw new Error('Oś czasu jest pusta. Dodaj przynajmniej jedno ujęcie, aby utworzyć okładkę.');
+  }
+
+  const rawDims = getResolutionDimensions('1080p', project.settings.aspectRatio);
+  const width = options.width || rawDims.width;
+  const height = options.height || rawDims.height;
+  const mimeType = options.mimeType || 'image/jpeg';
+  const quality = typeof options.quality === 'number' ? options.quality : 0.92;
+  const includeSubtitles = options.includeSubtitles ?? true;
+  const includeLetterbox = options.includeLetterbox ?? (project.settings.letterbox !== 'none');
+
+  if (typeof document === 'undefined') {
+    throw new Error('Renderowanie miniaturki wymaga środowiska DOM.');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    throw new Error('Nie można zainicjalizować kontekstu Canvas 2D.');
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const clipMap = new Map(project.mediaLibrary.map((c) => [c.id, c]));
+  const safeT = Math.max(0, timeSec);
+
+  // Find active item
+  const activeItem = sortedItems.find(
+    (it) => safeT >= it.timelineStart && safeT < it.timelineStart + it.duration
+  ) || sortedItems[sortedItems.length - 1];
+
+  ctx.fillStyle = '#0B0C0E';
+  ctx.fillRect(0, 0, width, height);
+
+  if (activeItem) {
+    const clip = clipMap.get(activeItem.clipId);
+    if (clip) {
+      const itemOffset = safeT - activeItem.timelineStart;
+      const itemProgress = Math.min(1, Math.max(0, itemOffset / Math.max(0.1, activeItem.duration)));
+      const filterCss = computeColorFilterCss(project.settings.colorGrade, activeItem.colorAdjustments);
+
+      let sourceEl: HTMLImageElement | HTMLVideoElement | null = null;
+      let srcW = width;
+      let srcH = height;
+
+      if (clip.type === 'image') {
+        const src = clip.objectUrl || clip.thumbnailUrl;
+        if (src) {
+          sourceEl = await loadImage(src);
+          if (sourceEl) {
+            srcW = sourceEl.naturalWidth || width;
+            srcH = sourceEl.naturalHeight || height;
+          }
+        }
+      } else if (clip.type === 'video') {
+        const src = clip.objectUrl;
+        if (src) {
+          const vid = await loadVideo(src);
+          if (vid) {
+            const speed = Math.max(0.25, Math.min(4, activeItem.speed || 1));
+            const targetSec = activeItem.sourceStart + itemOffset * speed;
+            await seekVideo(vid, targetSec, 800);
+            sourceEl = vid;
+            srcW = vid.videoWidth || width;
+            srcH = vid.videoHeight || height;
+          }
+        }
+      }
+
+      if (sourceEl) {
+        const fitMode = activeItem.fitMode || project.settings.fitMode;
+
+        if (fitMode === 'blur') {
+          ctx.save();
+          ctx.filter = 'blur(20px) brightness(0.55)';
+          const coverScale = Math.max(width / srcW, height / srcH) * 1.15;
+          const bw = srcW * coverScale;
+          const bh = srcH * coverScale;
+          ctx.drawImage(sourceEl, (width - bw) / 2, (height - bh) / 2, bw, bh);
+          ctx.restore();
+        }
+
+        const frameTransform = computeItemFrameTransform(activeItem, clip.type, itemProgress);
+        ctx.save();
+        if (filterCss !== 'none') {
+          ctx.filter = filterCss;
+        }
+        ctx.translate(
+          width / 2 + (frameTransform.translateXPct / 100) * width,
+          height / 2 + (frameTransform.translateYPct / 100) * height
+        );
+        if (activeItem.rotation) {
+          ctx.rotate((activeItem.rotation * Math.PI) / 180);
+        }
+
+        const baseScale =
+          fitMode === 'fill'
+            ? Math.max(width / srcW, height / srcH)
+            : Math.min(width / srcW, height / srcH);
+        const dw = srcW * baseScale * frameTransform.scale;
+        const dh = srcH * baseScale * frameTransform.scale;
+        ctx.drawImage(sourceEl, -dw / 2, -dh / 2, dw, dh);
+        ctx.restore();
+
+        if (sourceEl instanceof HTMLVideoElement) {
+          try {
+            sourceEl.pause();
+            sourceEl.removeAttribute('src');
+            sourceEl.load();
+          } catch {}
+        }
+      }
+    }
+  }
+
+  // Draw overlay items
+  const overlays = project.overlayItems || [];
+  for (const ov of overlays) {
+    if (safeT >= ov.timelineStart && safeT < ov.timelineStart + ov.duration) {
+      drawOverlayItemOnCanvas(ctx, ov, width, height, safeT);
+    }
+  }
+
+  // Draw Subtitles
+  if (includeSubtitles) {
+    const activeSubs = project.textLayers.filter(
+      (tl) => safeT >= tl.timelineStart && safeT < tl.timelineStart + tl.duration
+    );
+    const maxTextWidth = width * 0.84;
+
+    for (const sub of activeSubs) {
+      const palette = getSubtitleStylePalette(sub.style, sub.color, sub.backgroundColor);
+      const sizeRatio = Math.max(0.6, Math.min(2.2, (sub.fontSize || 22) / 22));
+      const fontPx = Math.round(Math.min(width, height) * 0.038 * sizeRatio);
+      const lineHeight = Math.round(fontPx * 1.32);
+
+      ctx.save();
+      ctx.font = `${palette.fontWeight} ${fontPx}px "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+
+      const lines = wrapCanvasTextByWidth(ctx, sub.text, maxTextWidth);
+      if (lines.length === 0) {
+        ctx.restore();
+        continue;
+      }
+
+      const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+      const padX = Math.round(fontPx * 0.72);
+      const padY = Math.round(fontPx * 0.42);
+      const boxW = Math.min(width * 0.92, maxLineW + padX * 2);
+      const boxH = lines.length * lineHeight + padY * 1.5;
+      const cy = Math.round(height * Math.max(0.08, Math.min(0.92, sub.positionY)));
+
+      if (palette.backgroundColor !== 'transparent') {
+        ctx.fillStyle = palette.backgroundColor;
+        ctx.beginPath();
+        ctx.roundRect((width - boxW) / 2, cy - boxH / 2, boxW, boxH, Math.round(fontPx * 0.42));
+        ctx.fill();
+        if (palette.borderColor) {
+          ctx.strokeStyle = palette.borderColor;
+          ctx.lineWidth = Math.max(1.5, Math.round(fontPx * 0.07));
+          ctx.stroke();
+        }
+      }
+
+      if (isWordSyncedSubtitleStyle(sub.style)) {
+        const activeWordIdx = computeKaraokeWordIndexForLayer(sub, safeT);
+        let globalWordCursor = 0;
+        ctx.textAlign = 'left';
+        const spaceW = ctx.measureText(' ').width;
+
+        lines.forEach((line, idx) => {
+          const words = line.split(/\s+/).filter(Boolean);
+          const totalW = ctx.measureText(line).width;
+          let cursorX = (width - totalW) / 2;
+          const ly = cy - boxH / 2 + padY * 0.75 + fontPx * 0.95 + idx * lineHeight;
+
+          for (let wi = 0; wi < words.length; wi++) {
+            const word = words[wi];
+            const isHighlighted = globalWordCursor === activeWordIdx;
+            const isPast = globalWordCursor < activeWordIdx;
+            const wordW = ctx.measureText(word).width;
+
+            if (sub.style === 'youtube_block' && isHighlighted) {
+              const bPadX = Math.round(fontPx * 0.22);
+              ctx.save();
+              ctx.fillStyle = '#FFD600';
+              ctx.beginPath();
+              ctx.roundRect(
+                cursorX - bPadX,
+                ly - fontPx * 0.88,
+                wordW + bPadX * 2,
+                fontPx * 1.08,
+                Math.round(fontPx * 0.2)
+              );
+              ctx.fill();
+              ctx.restore();
+
+              ctx.save();
+              ctx.fillStyle = '#000000';
+              ctx.fillText(word, cursorX, ly);
+              ctx.restore();
+            } else if (sub.style === 'tiktok_bounce' && isHighlighted) {
+              ctx.save();
+              const wordCenter = cursorX + wordW / 2;
+              ctx.translate(wordCenter, ly - fontPx * 0.35);
+              ctx.scale(1.16, 1.16);
+              ctx.translate(-wordCenter, -(ly - fontPx * 0.35));
+              ctx.lineWidth = Math.max(3, Math.round(fontPx * 0.16));
+              ctx.strokeStyle = '#000000';
+              ctx.strokeText(word, cursorX, ly);
+              ctx.fillStyle = '#FFE600';
+              ctx.fillText(word, cursorX, ly);
+              ctx.restore();
+            } else if (sub.style === 'reel_glow' && isHighlighted) {
+              ctx.save();
+              ctx.shadowColor = '#00F0FF';
+              ctx.shadowBlur = 14;
+              ctx.fillStyle = '#00F0FF';
+              ctx.fillText(word, cursorX, ly);
+              ctx.restore();
+            } else {
+              ctx.fillStyle = isHighlighted
+                ? palette.activeWordColor
+                : isPast
+                  ? '#FFFFFF'
+                  : palette.textColor;
+              ctx.fillText(word, cursorX, ly);
+            }
+
+            cursorX += wordW + spaceW;
+            globalWordCursor++;
+          }
+        });
+      } else {
+        lines.forEach((line, idx) => {
+          const ly = cy - boxH / 2 + padY * 0.75 + fontPx * 0.95 + idx * lineHeight;
+          if (palette.strokeColor) {
+            ctx.lineWidth = Math.max(3, Math.round(fontPx * 0.16));
+            ctx.strokeStyle = palette.strokeColor;
+            ctx.strokeText(line, width / 2, ly, width * 0.88);
+          }
+          ctx.fillStyle = palette.textColor;
+          ctx.fillText(line, width / 2, ly, width * 0.88);
+        });
+      }
+
+      ctx.restore();
+    }
+  }
+
+  // Draw Letterbox bars if requested
+  if (includeLetterbox && project.settings.letterbox !== 'none') {
+    const targetRatio = project.settings.letterbox === '2.39:1' ? 2.39 : 1.85;
+    const currentRatio = width / height;
+    if (targetRatio > currentRatio) {
+      const activeH = width / targetRatio;
+      const barH = Math.round((height - activeH) / 2);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, width, barH);
+      ctx.fillRect(0, height - barH, width, barH);
+    }
+  }
+
+  // Draw Watermark
+  if (project.settings.watermarkText.trim()) {
+    ctx.save();
+    ctx.font = `600 ${Math.round(height * 0.024)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.textAlign = 'right';
+    ctx.fillText(project.settings.watermarkText, width - 24, 32);
+    ctx.restore();
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => {
+        if (b) resolve(b);
+        else reject(new Error('Nie udało się utworzyć pliku graficznego okładki.'));
+      },
+      mimeType,
+      quality
+    );
+  });
+
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  canvas.width = 0;
+  canvas.height = 0;
+
+  return {
+    blob,
+    dataUrl,
+    width,
+    height
+  };
 }

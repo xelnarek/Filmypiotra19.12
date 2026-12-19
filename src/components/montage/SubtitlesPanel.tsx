@@ -578,6 +578,30 @@ export function SubtitlesPanel({
           </span>
         </div>
 
+        <div className="flex flex-wrap gap-1.5 pb-1">
+          {[
+            { id: 'tiktok_bounce', label: '⚡ TikTok Bounce', bg: 'bg-[#FFE600]/15 text-[#FFE600] border-[#FFE600]/40' },
+            { id: 'reel_glow', label: '✨ Reels Glow', bg: 'bg-[#00F0FF]/15 text-[#00F0FF] border-[#00F0FF]/40' },
+            { id: 'youtube_block', label: '🟨 Shorts Block', bg: 'bg-[#FFD600]/20 text-[#FFD600] border-[#FFD600]/50' },
+            { id: 'karaoke', label: '🎤 Karaoke', bg: 'bg-[#00C2CB]/15 text-[#00C2CB] border-[#00C2CB]/40' },
+            { id: 'cinematic', label: '🎬 Kinowy', bg: 'bg-white/10 text-white border-white/20' },
+            { id: 'minimal', label: 'Clean', bg: 'bg-white/5 text-slate-300 border-white/10' }
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setNewStyle(item.id as SubtitleStyle)}
+              className={`text-[10px] font-semibold px-2 py-1 rounded-md border transition-all cursor-pointer ${
+                newStyle === item.id
+                  ? `${item.bg} ring-1 ring-white/30 scale-102`
+                  : 'bg-[#0B0C0E] text-[#A9B3C1] border-white/[0.08] hover:text-white hover:border-white/20'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
         <div className="grid grid-cols-2 gap-1.5">
           <select
             value={newStyle}
@@ -585,8 +609,11 @@ export function SubtitlesPanel({
             aria-label="Styl napisu"
             className="toolbar-select h-10 px-2 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs text-white focus:border-[#00C2CB] focus:outline-none"
           >
-            <option value="cinematic">Kinowy</option>
+            <option value="tiktok_bounce">TikTok Bounce (żółty akcent)</option>
+            <option value="reel_glow">Reels Glow (neon turkus)</option>
+            <option value="youtube_block">YouTube Shorts Block (badge)</option>
             <option value="karaoke">Karaoke (słowo po słowie)</option>
+            <option value="cinematic">Kinowy</option>
             <option value="standard">Klasyczny</option>
             <option value="minimal">Minimalny (bez tła)</option>
           </select>
@@ -732,8 +759,11 @@ export function SubtitlesPanel({
                     aria-label="Styl tego napisu"
                     className="toolbar-select h-9 px-1.5 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
                   >
-                    <option value="cinematic">Kinowy</option>
+                    <option value="tiktok_bounce">TikTok Bounce</option>
+                    <option value="reel_glow">Reels Glow</option>
+                    <option value="youtube_block">Shorts Block</option>
                     <option value="karaoke">Karaoke</option>
+                    <option value="cinematic">Kinowy</option>
                     <option value="standard">Klasyczny</option>
                     <option value="minimal">Minimalny</option>
                   </select>

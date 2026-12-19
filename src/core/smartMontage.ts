@@ -148,7 +148,15 @@ const VALID_COLOR_PRESETS = new Set<ColorGradePreset>([
   'moody_noir',
   'vibrant_pop'
 ]);
-const VALID_SUB_STYLES = new Set<SubtitleStyle>(['standard', 'cinematic', 'karaoke', 'minimal']);
+const VALID_SUB_STYLES = new Set<SubtitleStyle>([
+  'standard',
+  'cinematic',
+  'karaoke',
+  'minimal',
+  'tiktok_bounce',
+  'reel_glow',
+  'youtube_block'
+]);
 const VALID_CARD_ANIM = new Set<TitleEntranceStyle>([
   'none',
   'fade_in',
@@ -800,3 +808,254 @@ export async function extractClipKeyframes(
     video.src = videoUrl;
   });
 }
+
+export interface LocalSmartMontageOptions {
+  prompt?: string;
+  pacing?: SmartMontagePacing;
+  targetAspectRatio?: AspectRatioMode;
+  targetDurationSec?: number;
+  introText?: string;
+  outroText?: string;
+  includeCards?: boolean;
+  includeTransitions?: boolean;
+  includeColor?: boolean;
+  muteOriginalAudio?: boolean;
+  subtitleStyle?: SubtitleStyle;
+  hasMusicTrack?: boolean;
+  musicBpm?: number;
+  musicDurationSec?: number;
+  beatSync?: boolean;
+  boostFavorites?: boolean;
+  trimSilence?: boolean;
+}
+
+/**
+ * 100% free, deterministic & offline AI Smart Montage generator.
+ * Analyzes clips, pacing, musical rhythm (BPM beat-sync), favorite priority,
+ * and framing without sending any data to external servers or requiring API keys.
+ */
+export function generateLocalSmartMontagePlan(
+  clips: MediaClip[],
+  currentTimeline?: SmartMontageCurrentTimelineItem[],
+  options: LocalSmartMontageOptions = {}
+): SmartMontagePlan {
+  if (clips.length === 0) {
+    throw new Error('Brak klipów do automatycznego montażu.');
+  }
+
+  const promptText = (options.prompt || '').toLowerCase();
+  let pacing: SmartMontagePacing = options.pacing || 'balanced';
+
+  // Intelligent pacing detection from prompt keywords
+  if (/tiktok|rolka|reels|shorts|szybki|teledysk|dynamic/i.test(promptText)) {
+    pacing = 'dynamic';
+  } else if (/vlog|podróż|travel|dziennik|relacja/i.test(promptText)) {
+    pacing = 'vlog';
+  } else if (/spokojny|relaks|cinema|kinow|pejzaż/i.test(promptText)) {
+    pacing = 'calm';
+  }
+
+  const targetAspect = options.targetAspectRatio || '16:9';
+  const boostFavorites = options.boostFavorites ?? true;
+  const trimSilence = options.trimSilence ?? true;
+  const beatSync = options.beatSync ?? Boolean(options.hasMusicTrack && options.musicBpm);
+
+  // 1. Order clips with opening hook and climax placement
+  let orderedClips = [...clips];
+  if (boostFavorites) {
+    const favorites = orderedClips.filter((c) => c.isFavorite);
+    const nonFavorites = orderedClips.filter((c) => !c.isFavorite);
+    if (favorites.length > 0) {
+      const hook = favorites[0];
+      const remainingFavs = favorites.slice(1);
+      const climaxFav = remainingFavs.pop();
+
+      const middle: MediaClip[] = [];
+      let fIdx = 0;
+      let nfIdx = 0;
+      while (fIdx < remainingFavs.length || nfIdx < nonFavorites.length) {
+        if (nfIdx < nonFavorites.length) middle.push(nonFavorites[nfIdx++]);
+        if (fIdx < remainingFavs.length) middle.push(remainingFavs[fIdx++]);
+      }
+
+      if (climaxFav) {
+        const climaxPos = Math.max(1, Math.floor(middle.length * 0.75));
+        middle.splice(climaxPos, 0, climaxFav);
+      }
+      orderedClips = [hook, ...middle];
+    }
+  }
+
+  // 2. Compute cut durations per clip based on pacing or musical beats
+  const bpm = options.musicBpm && options.musicBpm >= 50 && options.musicBpm <= 220 ? options.musicBpm : 120;
+  const beatSec = 60 / bpm;
+
+  const baseDurations: number[] = orderedClips.map((clip, idx) => {
+    if (beatSync && options.hasMusicTrack) {
+      if (pacing === 'dynamic') {
+        // Alternate between 2 beats (~1.0s) and 4 beats (~2.0s) for punchy rhythm
+        return idx % 3 === 0 ? beatSec * 2 : beatSec * 4;
+      }
+      if (pacing === 'vlog') {
+        return idx % 2 === 0 ? beatSec * 6 : beatSec * 8;
+      }
+      if (pacing === 'calm') {
+        return beatSec * 12;
+      }
+      // balanced: 8 beats (~4s at 120bpm)
+      return beatSec * 8;
+    }
+
+    if (pacing === 'dynamic') return 1.8 + (idx % 3) * 0.35; // 1.8s - 2.5s
+    if (pacing === 'vlog') return 3.0 + (idx % 2) * 1.2;     // 3.0s - 4.2s
+    if (pacing === 'calm') return 5.0 + (idx % 3) * 0.8;     // 5.0s - 6.6s
+    return 3.2 + (idx % 2) * 0.8;                           // balanced 3.2s - 4.0s
+  });
+
+  // Scale durations if user explicitly asked for target duration
+  if (options.targetDurationSec && options.targetDurationSec > 0) {
+    const totalRaw = baseDurations.reduce((acc, d) => acc + d, 0);
+    const cardTime = (options.includeCards && options.introText ? 2.5 : 0) + (options.includeCards && options.outroText ? 2.5 : 0);
+    const availableForClips = Math.max(3, options.targetDurationSec - cardTime);
+    const scale = availableForClips / totalRaw;
+    for (let i = 0; i < baseDurations.length; i++) {
+      baseDurations[i] = Math.max(1.0, baseDurations[i] * scale);
+    }
+  }
+
+  // 3. Ken Burns and transitions cycles
+  const kenBurnsOptions: KenBurnsPreset[] =
+    pacing === 'dynamic'
+      ? ['zoom_in', 'zoom_out', 'zoom_in', 'pan_left']
+      : ['zoom_in', 'pan_right', 'zoom_out', 'pan_left'];
+
+  const transitionsCycle: TransitionType[] =
+    pacing === 'dynamic'
+      ? ['cut', 'light_leak', 'cut', 'dip_white', 'cut']
+      : pacing === 'calm'
+        ? ['dissolve', 'fade', 'dissolve']
+        : ['cut', 'dissolve', 'cut', 'fade'];
+
+  // 4. Color grading preset
+  const colorPreset: ColorGradePreset =
+    pacing === 'dynamic'
+      ? 'vibrant_pop'
+      : pacing === 'vlog'
+        ? 'teal_orange'
+        : pacing === 'calm'
+          ? 'cinematic_warm'
+          : 'cinematic_warm';
+
+  // 5. Subtitle Style
+  const subtitleStyle: SubtitleStyle =
+    options.subtitleStyle ||
+    (targetAspect === '9:16'
+      ? pacing === 'dynamic'
+        ? 'tiktok_bounce'
+        : 'reel_glow'
+      : 'cinematic');
+
+  // 6. Build clip plans
+  const plannedClips: SmartMontageClipPlan[] = orderedClips.map((clip, idx) => {
+    const rawDur = baseDurations[idx];
+    let sourceStart = 0;
+    let sourceEnd = rawDur;
+
+    if (clip.type === 'video') {
+      const maxAvailable = Math.max(0.5, clip.duration);
+      const leadTrim = trimSilence && maxAvailable > 3.0 ? 0.4 : 0.0;
+      sourceStart = Math.min(leadTrim, maxAvailable * 0.1);
+      const cutLen = Math.min(maxAvailable - sourceStart, rawDur);
+      sourceEnd = roundTime(sourceStart + cutLen);
+    } else {
+      sourceStart = 0;
+      sourceEnd = roundTime(rawDur);
+    }
+
+    const fitMode: FitMode =
+      targetAspect === '9:16' && clip.orientation === 'landscape'
+        ? 'fill'
+        : 'fit';
+
+    const transitionIn: TransitionType =
+      idx === 0
+        ? 'cut'
+        : options.includeTransitions
+          ? transitionsCycle[idx % transitionsCycle.length]
+          : 'cut';
+
+    const transitionDuration =
+      pacing === 'dynamic' ? 0.25 : pacing === 'calm' ? 0.6 : 0.4;
+
+    const kenBurns = kenBurnsOptions[idx % kenBurnsOptions.length];
+
+    // Overlay text for key beats
+    let overlayText: string | undefined = undefined;
+    if (idx === 0 && options.prompt) {
+      overlayText = options.prompt.length < 32 ? options.prompt : undefined;
+    }
+
+    return {
+      clipId: clip.id,
+      sourceStart: roundTime(sourceStart),
+      sourceEnd: roundTime(sourceEnd),
+      speed: 1.0,
+      fitMode,
+      transitionIn,
+      transitionDuration,
+      kenBurns,
+      muted: options.muteOriginalAudio ?? false,
+      overlayText,
+      overlayStyle: subtitleStyle,
+      reason:
+        idx === 0
+          ? 'Mocne ujęcie otwierające (Hook)'
+          : idx === orderedClips.length - 1
+            ? 'Ujęcie zamykające'
+            : clip.isFavorite
+              ? 'Wyróżniony ulubiony moment'
+              : 'Rozwinięcie narracji'
+    };
+  });
+
+  const introText = options.introText || (options.includeCards && options.prompt ? options.prompt : '');
+  const outroText = options.outroText || (options.includeCards ? 'Dziękuję za oglądanie' : '');
+
+  const rawPlan: SmartMontagePlan = {
+    summary: `Automatyczny montaż (${pacing === 'dynamic' ? 'Dynamiczny TikTok / Reels' : pacing === 'vlog' ? 'Kinowy Vlog' : pacing === 'calm' ? 'Spokojny' : 'Zrównoważony'}) z ${orderedClips.length} ujęć.`,
+    aspectRatio: targetAspect,
+    fitMode: targetAspect === '9:16' ? 'fill' : 'fit',
+    letterbox: targetAspect === '16:9' && pacing === 'calm' ? '1.85:1' : 'none',
+    colorPreset,
+    subtitleStyle,
+    targetFps: pacing === 'dynamic' ? 60 : 30,
+    audioDucking: true,
+    muteOriginalAudio: options.muteOriginalAudio ?? false,
+    introCard: {
+      enabled: Boolean(options.includeCards && introText),
+      text: introText,
+      subtitle: options.includeCards && introText ? 'Kapi-Studio' : undefined,
+      duration: 2.5,
+      animation: 'slide_up'
+    },
+    outroCard: {
+      enabled: Boolean(options.includeCards && outroText),
+      text: outroText,
+      subtitle: undefined,
+      duration: 2.5,
+      animation: 'zoom_fade'
+    },
+    clips: plannedClips
+  };
+
+  return sanitizeSmartMontagePlan(rawPlan, orderedClips, targetAspect, {
+    targetDurationSec: options.targetDurationSec,
+    forcedIntroText: options.introText,
+    forcedOutroText: options.outroText,
+    includeCards: options.includeCards,
+    includeTransitions: options.includeTransitions,
+    includeColor: options.includeColor,
+    musicBpm: options.musicBpm
+  });
+}
+

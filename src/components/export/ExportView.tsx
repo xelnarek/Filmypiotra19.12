@@ -14,7 +14,10 @@ import {
   Smartphone,
   Sparkles,
   Play,
-  UploadCloud
+  UploadCloud,
+  Camera,
+  Image as ImageIcon,
+  RefreshCw
 } from 'lucide-react';
 import type {
   CloudExportRecord,
@@ -26,13 +29,17 @@ import type {
   ProjectState
 } from '../../types/project';
 import {
-  buildExportVariantProject,
   formatTimeSimple,
   getResolutionDimensions,
   getTotalTimelineDuration,
+  roundTime,
   slugifyFileName
 } from '../../core/timelineEngine';
-import { detectPreferredExportFormat, renderProjectToVideo } from '../../core/videoExporter';
+import {
+  detectPreferredExportFormat,
+  renderProjectToVideo,
+  renderProjectThumbnailToBlob
+} from '../../core/videoExporter';
 import {
   DriveApiError,
   findExportedVideoInDrive,
@@ -57,60 +64,73 @@ interface ExportViewProps {
   onNavigateMontage: () => void;
 }
 
-type PresetId = 'fast_720' | 'balanced_1080' | 'smooth_60' | 'reels_9_16' | 'master_4k';
+type PresetId = 'reels_9_16' | 'yt_shorts' | 'smooth_60' | 'master_4k' | 'fast_720';
 
 const EXPORT_PRESETS: Array<{
   id: PresetId;
   title: string;
+  badge: string;
   spec: string;
   resolution: ExportResolution;
   fps: 24 | 30 | 60;
   quality: ExportQuality;
-  aspectRatio?: '16:9' | '9:16';
+  aspectRatio: '16:9' | '9:16';
+  hint: string;
 }> = [
   {
-    id: 'fast_720',
-    title: 'Szybki podgląd',
-    spec: '720p · 30 FPS',
-    resolution: '720p',
-    fps: 30,
-    quality: 'standard'
-  },
-  {
-    id: 'balanced_1080',
-    title: 'Full HD 1080p',
-    spec: '1080p · 30 FPS',
-    resolution: '1080p',
-    fps: 30,
-    quality: 'high',
-    aspectRatio: '16:9'
-  },
-  {
-    id: 'smooth_60',
-    title: 'Płynne 60 FPS',
-    spec: '1080p · 60 FPS',
-    resolution: '1080p',
-    fps: 60,
-    quality: 'high',
-    aspectRatio: '16:9'
-  },
-  {
     id: 'reels_9_16',
-    title: 'Reels / TikTok',
-    spec: '9:16 · 60 FPS',
+    title: 'TikTok & Reels',
+    badge: '⚡ 60 FPS',
+    spec: '9:16 · 1080p · 60 FPS',
     resolution: 'vertical_1080p',
     fps: 60,
     quality: 'high',
-    aspectRatio: '9:16'
+    aspectRatio: '9:16',
+    hint: 'Zoptymalizowany pod pionowe wideo TikTok i Instagram Reels'
+  },
+  {
+    id: 'yt_shorts',
+    title: 'YouTube Shorts',
+    badge: '📱 30 FPS',
+    spec: '9:16 · 1080p · 30 FPS',
+    resolution: 'vertical_1080p',
+    fps: 30,
+    quality: 'high',
+    aspectRatio: '9:16',
+    hint: 'Standardowy profil pionowy dla filmów YouTube Shorts'
+  },
+  {
+    id: 'smooth_60',
+    title: 'YouTube 1080p',
+    badge: '🎬 Płynne 60 FPS',
+    spec: '16:9 · 1080p · 60 FPS',
+    resolution: '1080p',
+    fps: 60,
+    quality: 'high',
+    aspectRatio: '16:9',
+    hint: 'Pełne Full HD w 60 klatkach na sekundę pod YouTube'
   },
   {
     id: 'master_4k',
     title: 'Master 4K UHD',
-    spec: '4K · 60 FPS',
+    badge: '✨ Ultra HD 4K',
+    spec: '16:9 · 4K · 60 FPS',
     resolution: '4k',
     fps: 60,
     quality: 'maximum',
-    aspectRatio: '16:9'
+    aspectRatio: '16:9',
+    hint: 'Najwyższa kinowa rozdzielczość 3840×2160 z maksymalnym bitrate'
+  },
+  {
+    id: 'fast_720',
+    title: 'WhatsApp / Lekki',
+    badge: '🚀 Szybki',
+    spec: '720p · 30 FPS',
+    resolution: '720p',
+    fps: 30,
+    quality: 'standard',
+    aspectRatio: '16:9',
+    hint: 'Kompaktowy plik, błyskawiczny render i łatwe udostępnianie'
   }
 ];
 
@@ -452,77 +472,76 @@ export function ExportView({
     }
   };
 
-  const runDualExport = async () => {
+  // Interactive Thumbnail / Okładka filmu states and methods
+  const [thumbTime, setThumbTime] = useState<number>(0);
+  const [thumbDataUrl, setThumbDataUrl] = useState<string | null>(null);
+  const [isCapturingThumb, setIsCapturingThumb] = useState(false);
+  const thumbDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const captureThumbnailFrame = async (targetSec: number) => {
+    if (project.timelineItems.length === 0) return;
+    setIsCapturingThumb(true);
+    try {
+      const snap = await renderProjectThumbnailToBlob(project, targetSec, {
+        includeSubtitles,
+        includeLetterbox,
+        quality: 0.9
+      });
+      setThumbDataUrl(snap.dataUrl);
+    } catch {
+      // Non-blocking thumbnail snapshot
+    } finally {
+      setIsCapturingThumb(false);
+    }
+  };
+
+  useEffect(() => {
+    if (project.timelineItems.length > 0) {
+      if (thumbDebounceRef.current) clearTimeout(thumbDebounceRef.current);
+      thumbDebounceRef.current = setTimeout(() => {
+        void captureThumbnailFrame(thumbTime);
+      }, 300);
+    }
+    return () => {
+      if (thumbDebounceRef.current) clearTimeout(thumbDebounceRef.current);
+    };
+  }, [
+    thumbTime,
+    project.timelineItems,
+    project.settings.aspectRatio,
+    project.settings.letterbox,
+    project.settings.colorGrade,
+    includeSubtitles
+  ]);
+
+  const handleDownloadThumbnail = async (mimeType: 'image/jpeg' | 'image/png') => {
     if (project.timelineItems.length === 0) {
-      toast.showWarning('Dodaj najpierw ujęcia na oś czasu, zanim uruchomisz eksport.');
+      toast.showWarning('Dodaj ujęcia na oś czasu, aby pobrać miniaturkę.');
       return;
     }
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setIsRendering(true);
-    setProgressPct(2);
-    setStatusLabel('Przygotowanie eksportu 16:9 + 9:16...');
-
+    setIsCapturingThumb(true);
     try {
-      const specs: Array<{ targetAspect: '16:9' | '9:16'; label: string; tag: string }> = [
-        { targetAspect: '16:9', label: 'Krok 1/2 · Wersja 16:9', tag: '16x9' },
-        { targetAspect: '9:16', label: 'Krok 2/2 · Wersja 9:16 (Reels)', tag: '9x16' }
-      ];
-      const safeSlug = slugifyFileName(project.name, 'kapi_studio_film');
-      const createdRecords: ExportHistoryItem[] = [];
-
-      for (let idx = 0; idx < specs.length; idx++) {
-        const spec = specs[idx];
-        const variant = buildExportVariantProject(project, spec.targetAspect, resolution, fps);
-        const result = await renderProjectToVideo(variant.variantProject, {
-          resolution: variant.resolution,
-          fps: variant.fps,
-          quality,
-          includeSubtitles,
-          includeLetterbox,
-          signal: controller.signal,
-          onProgress: (pct, label) => {
-            const overall = Math.round((idx * 50) + pct * 0.5);
-            setProgressPct(overall);
-            setStatusLabel(`${spec.label} — ${label}`);
-          }
-        });
-
-        const fileName = `${safeSlug}_${spec.tag}_${variant.resolution}.${result.fileExtension}`;
-        const record: ExportHistoryItem = {
-          id: `exp_${Date.now()}_${spec.tag}`,
-          fileName,
-          resolutionLabel: `${result.width}×${result.height}`,
-          aspectRatio: variant.aspectRatio,
-          fps: variant.fps,
-          durationSec: result.durationSec,
-          sizeBytes: result.blob.size,
-          createdAt: new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' }),
-          blobUrl: result.blobUrl,
-          mimeType: result.mimeType,
-          blob: result.blob
-        };
-
-        createdRecords.push(record);
-        setLatestOutput(record);
-        onExportComplete(record);
-        void persistCloudRecord(record);
-      }
-
-      toast.showSuccess(
-        `Wyeksportowano obie wersje: ${createdRecords.map((r) => r.aspectRatio).join(' oraz ')}.`
-      );
+      const snap = await renderProjectThumbnailToBlob(project, thumbTime, {
+        mimeType,
+        includeSubtitles,
+        includeLetterbox,
+        quality: 0.95
+      });
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png';
+      const fileName = `${slugifyFileName(project.name, 'kapi_film')}_okladka_${thumbTime.toFixed(1)}s.${ext}`;
+      const url = URL.createObjectURL(snap.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2500);
+      toast.showSuccess(`Pobrano okładkę filmu ${fileName} (${snap.width}×${snap.height}).`);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '';
-      if (message.includes('anulowany')) {
-        toast.showInfo('Eksport został zatrzymany.');
-      } else {
-        toast.showError(message || 'Nie udało się wyrenderować obu formatów.');
-      }
+      toast.showError(err instanceof Error ? err.message : 'Nie udało się pobrać okładki.');
     } finally {
-      setIsRendering(false);
-      abortRef.current = null;
+      setIsCapturingThumb(false);
     }
   };
 
@@ -577,12 +596,15 @@ export function ExportView({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1 mb-1.5">
-                    {preset.id === 'reels_9_16' ? (
+                    {preset.id === 'reels_9_16' || preset.id === 'yt_shorts' ? (
                       <Smartphone className={`w-4 h-4 ${isSelected ? 'text-[#00C2CB]' : 'text-[#A9B3C1]'}`} />
                     ) : preset.id === 'master_4k' ? (
                       <Sparkles className={`w-4 h-4 ${isSelected ? 'text-[#00C2CB]' : 'text-[#A9B3C1]'}`} />
                     ) : (
                       <Film className={`w-4 h-4 ${isSelected ? 'text-[#00C2CB]' : 'text-[#A9B3C1]'}`} />
+                    )}
+                    {preset.badge && (
+                      <span className="text-[10px] font-semibold text-[#2DD4DF]">{preset.badge}</span>
                     )}
                   </div>
                   <div className="text-xs sm:text-sm font-semibold truncate">{preset.title}</div>
@@ -767,29 +789,129 @@ export function ExportView({
 
                 <button
                   type="button"
-                  onClick={() => void runDualExport()}
-                  disabled={isBusyAny}
-                  className="px-4 min-h-[44px] rounded-xl border border-[#00C2CB]/40 bg-[#00C2CB]/10 hover:bg-[#00C2CB]/20 text-[#2DD4DF] text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-                >
-                  <Smartphone className="w-4 h-4" />
-                  <span>Podwójny 16:9 + 9:16</span>
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => void runExport(false)}
                   disabled={isBusyAny}
                   className="sm:ml-auto px-6 min-h-[44px] rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-4 h-4 stroke-[2.5]" />
-                  <span>Rozpocznij eksport</span>
+                  <span>Rozpocznij renderowanie</span>
                 </button>
               </div>
             </div>
           )}
         </section>
 
-        {/* Latest Rendered Output Preview */}
+        {/* Interactive Thumbnail Picker / Okładka filmu (1080p) */}
+        <section className="rounded-2xl bg-[#14161A] border border-white/[0.08] p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                <Camera className="w-4 h-4 text-[#00C2CB]" />
+                <span>Okładka filmu (Miniaturka 1080p)</span>
+              </h3>
+              <p className="text-xs text-[#A9B3C1] mt-0.5">
+                Wybierz klatkę z osi czasu na okładkę YouTube, TikTok lub Instagram Reels.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isCapturingThumb || project.timelineItems.length === 0}
+                onClick={() => void handleDownloadThumbnail('image/jpeg')}
+                className="px-3.5 py-2 rounded-lg bg-[#00C2CB]/15 hover:bg-[#00C2CB]/25 border border-[#00C2CB]/40 text-[#2DD4DF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Pobierz okładkę JPG (1080p)</span>
+              </button>
+              <button
+                type="button"
+                disabled={isCapturingThumb || project.timelineItems.length === 0}
+                onClick={() => void handleDownloadThumbnail('image/png')}
+                className="px-3.5 py-2 rounded-lg bg-[#1D2026] hover:bg-[#262A32] border border-white/[0.1] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <span>PNG</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0.1, totalDuration)}
+                step={0.1}
+                value={thumbTime}
+                onChange={(e) => setThumbTime(parseFloat(e.target.value) || 0)}
+                className="flex-1 accent-[#00C2CB] cursor-pointer"
+              />
+              <span className="font-mono tabular-nums text-xs font-semibold text-[#00C2CB] shrink-0">
+                {formatTimeSimple(thumbTime)} / {formatTimeSimple(totalDuration)}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-[#7B8696] mr-1">Szybki wybór:</span>
+              <button
+                type="button"
+                onClick={() => setThumbTime(0)}
+                className="px-2.5 py-1 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[#A9B3C1] hover:text-white cursor-pointer"
+              >
+                Hook (0s)
+              </button>
+              <button
+                type="button"
+                onClick={() => setThumbTime(Math.round(totalDuration * 0.25 * 10) / 10)}
+                className="px-2.5 py-1 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[#A9B3C1] hover:text-white cursor-pointer"
+              >
+                25%
+              </button>
+              <button
+                type="button"
+                onClick={() => setThumbTime(Math.round(totalDuration * 0.5 * 10) / 10)}
+                className="px-2.5 py-1 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[#A9B3C1] hover:text-white cursor-pointer"
+              >
+                Środek (50%)
+              </button>
+              <button
+                type="button"
+                onClick={() => setThumbTime(Math.round(totalDuration * 0.75 * 10) / 10)}
+                className="px-2.5 py-1 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[#A9B3C1] hover:text-white cursor-pointer"
+              >
+                Kulminacja (75%)
+              </button>
+              <button
+                type="button"
+                onClick={() => setThumbTime(Math.max(0, Math.round((totalDuration - 0.2) * 10) / 10))}
+                className="px-2.5 py-1 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[#A9B3C1] hover:text-white cursor-pointer"
+              >
+                Finał
+              </button>
+            </div>
+
+            {thumbDataUrl ? (
+              <div className="relative rounded-xl overflow-hidden bg-black/60 border border-white/[0.1] max-w-md mx-auto flex items-center justify-center">
+                <img
+                  src={thumbDataUrl}
+                  alt="Podgląd wybranej klatki okładki"
+                  className="w-full h-auto object-contain max-h-60"
+                />
+                {isCapturingThumb && (
+                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center backdrop-blur-xs">
+                    <LoaderCircle className="w-5 h-5 animate-spin text-[#00C2CB]" />
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="h-32 rounded-xl bg-[#0B0C0E] border border-dashed border-white/[0.1] flex flex-col items-center justify-center gap-1.5 text-[#7B8696]">
+                <ImageIcon className="w-5 h-5" />
+                <span className="text-xs">Przesuń suwak, aby wygenerować kadr miniatury</span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Latest Rendered Output Preview with In-Page Player */}
         {latestOutput && (
           <section className="rounded-2xl bg-[#14161A] border border-[#22C55E]/35 p-5 space-y-4 animate-fade-in">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -845,6 +967,17 @@ export function ExportView({
                   <span>Pobierz wideo</span>
                 </a>
               </div>
+            </div>
+
+            {/* In-Page Video Player */}
+            <div className="rounded-xl overflow-hidden bg-black border border-white/[0.08] flex items-center justify-center">
+              <video
+                key={latestOutput.blobUrl}
+                src={latestOutput.blobUrl}
+                controls
+                playsInline
+                className="w-full max-h-80 object-contain"
+              />
             </div>
 
             {isUploadingDrive && uploadingItemId === latestOutput.id && (

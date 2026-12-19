@@ -5,7 +5,14 @@ export type AspectRatioMode = '16:9' | '9:16' | '1:1' | '4:3';
 export type FitMode = 'fit' | 'fill' | 'blur';
 export type TransitionType = 'cut' | 'fade' | 'dissolve' | 'dip_black' | 'dip_white' | 'light_leak';
 export type ClipCategory = 'opening' | 'main' | 'broll' | 'action' | 'climax' | 'ending' | 'unassigned';
-export type SubtitleStyle = 'standard' | 'cinematic' | 'karaoke' | 'minimal';
+export type SubtitleStyle =
+  | 'standard'
+  | 'cinematic'
+  | 'karaoke'
+  | 'minimal'
+  | 'tiktok_bounce'
+  | 'reel_glow'
+  | 'youtube_block';
 export type LetterboxMode = 'none' | '2.39:1' | '1.85:1';
 export type ExportResolution = '720p' | '1080p' | '4k' | 'vertical_1080p';
 export type ExportQuality = 'standard' | 'high' | 'maximum';

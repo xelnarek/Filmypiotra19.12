@@ -28,6 +28,7 @@ import type {
 import {
   applySmartMontagePlan,
   extractClipKeyframes,
+  generateLocalSmartMontagePlan,
   getSmartMontagePlannedDuration,
   sanitizeSmartMontagePlan,
   type SmartMontageApplyToggles,
@@ -49,16 +50,18 @@ interface SmartMontageModalProps {
 }
 
 const PACING_OPTIONS: Array<{ id: SmartMontagePacing; label: string }> = [
-  { id: 'dynamic', label: 'Dynamiczny' },
+  { id: 'dynamic', label: 'Dynamiczny (TikTok / Reels)' },
   { id: 'balanced', label: 'Zrównoważony' },
-  { id: 'calm', label: 'Spokojny' },
-  { id: 'vlog', label: 'Vlog' }
+  { id: 'vlog', label: 'Kinowy Vlog' },
+  { id: 'calm', label: 'Spokojny' }
 ];
 
-const SUBTITLE_STYLE_OPTIONS: Array<{ id: SubtitleStyle; label: string }> = [
-  { id: 'cinematic', label: 'Kinowy' },
-  { id: 'karaoke', label: 'Karaoke' },
-  { id: 'standard', label: 'Klasyczny' },
+const SUBTITLE_STYLE_OPTIONS: Array<{ id: SubtitleStyle; label: string; badge?: string }> = [
+  { id: 'tiktok_bounce', label: 'TikTok Bounce', badge: '⚡' },
+  { id: 'reel_glow', label: 'Reels Glow', badge: '✨' },
+  { id: 'youtube_block', label: 'Shorts Block', badge: '🟨' },
+  { id: 'karaoke', label: 'Karaoke', badge: '🎤' },
+  { id: 'cinematic', label: 'Kinowy', badge: '🎬' },
   { id: 'minimal', label: 'Minimalny' }
 ];
 
@@ -135,6 +138,13 @@ export function SmartMontageModal({
   const [generateSubtitles, setGenerateSubtitles] = useState(true);
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>('cinematic');
 
+  // Rich AI Montage configuration options
+  const [engineMode, setEngineMode] = useState<'local_ai' | 'gemini_cloud'>('local_ai');
+  const [beatSync, setBeatSync] = useState(Boolean(musicTrack));
+  const [customBpm, setCustomBpm] = useState<number>(musicTrack?.bpm || 120);
+  const [boostFavorites, setBoostFavorites] = useState(true);
+  const [trimSilence, setTrimSilence] = useState(true);
+
   const [step, setStep] = useState<'setup' | 'preview'>('setup');
   const [plan, setPlan] = useState<SmartMontagePlan | null>(null);
   const [feedback, setFeedback] = useState('');
@@ -161,6 +171,13 @@ export function SmartMontageModal({
     appliedPlanRef.current = false;
 
     setTargetAspect(project.settings.aspectRatio);
+    if (project.settings.aspectRatio === '9:16') {
+      setSubtitleStyle('tiktok_bounce');
+    }
+    if (musicTrack?.bpm) {
+      setCustomBpm(musicTrack.bpm);
+      setBeatSync(true);
+    }
     setSelectedIds(visualClips.map((c) => c.id));
     prevClipIdsRef.current = new Set(visualClips.map((c) => c.id));
     setErrorMsg('');
@@ -177,7 +194,7 @@ export function SmartMontageModal({
     return () => {
       active = false;
     };
-  }, [isOpen, project.settings.aspectRatio, visualClips]);
+  }, [isOpen, project.settings.aspectRatio, visualClips, musicTrack]);
 
   // Keep selectedIds synchronized when user imports new files while modal is open
   useEffect(() => {
@@ -274,6 +291,76 @@ export function SmartMontageModal({
     setIsBusy(true);
     appliedPlanRef.current = false;
     try {
+      const currentTimeline =
+        project.timelineItems.length > 0
+          ? {
+              items: project.timelineItems.map((it) => ({
+                id: it.id,
+                clipId: it.clipId,
+                name: clipMap.get(it.clipId)?.name || it.clipId,
+                timelineStart: it.timelineStart,
+                duration: it.duration,
+                sourceStart: it.sourceStart,
+                sourceEnd: it.sourceEnd,
+                speed: it.speed,
+                volume: it.volume,
+                muted: it.muted,
+                scale: it.scale,
+                rotation: it.rotation,
+                fitMode: it.fitMode,
+                transitionIn: it.transitionIn,
+                transitionOut: it.transitionOut
+              })),
+              colorPreset: project.settings.colorPreset,
+              letterbox: project.settings.letterbox,
+              targetFps: project.settings.targetFps,
+              watermarkText: project.settings.watermarkText,
+              subtitleCount: project.textLayers.length
+            }
+          : undefined;
+
+      if (engineMode === 'local_ai') {
+        setBusyLabel('Lokalny Montażysta AI układa narrację, tempo i cięcia...');
+        await new Promise((r) => setTimeout(r, 350));
+
+        const localPlan = generateLocalSmartMontagePlan(chosenClips, currentTimeline?.items, {
+          prompt,
+          pacing,
+          targetAspectRatio: targetAspect,
+          targetDurationSec: targetDuration > 0 ? targetDuration : undefined,
+          introText,
+          outroText,
+          includeCards,
+          includeTransitions,
+          includeColor,
+          muteOriginalAudio,
+          subtitleStyle,
+          hasMusicTrack: Boolean(musicTrack),
+          musicBpm: beatSync ? customBpm : undefined,
+          musicDurationSec: musicTrack?.duration,
+          beatSync,
+          boostFavorites,
+          trimSilence
+        });
+
+        if (muteOriginalAudio) {
+          localPlan.muteOriginalAudio = true;
+          localPlan.clips = localPlan.clips.map((c) => ({ ...c, muted: true }));
+        }
+
+        setPlan(localPlan);
+        setApplyToggles({
+          applyOrderAndCuts: true,
+          applyTransitions: includeTransitions,
+          applyCards: includeCards,
+          applyColorAndFormat: includeColor
+        });
+        setStep('preview');
+        if (withFeedback) setFeedback('');
+        return;
+      }
+
+      // Gemini Cloud engine mode
       const results = new Array(chosenClips.length);
       let cursor = 0;
       let doneCount = 0;
@@ -305,35 +392,7 @@ export function SmartMontageModal({
 
       await Promise.all(Array.from({ length: workerCount }, () => extractWorker()));
 
-      const currentTimeline =
-        project.timelineItems.length > 0
-          ? {
-              items: project.timelineItems.map((it) => ({
-                id: it.id,
-                clipId: it.clipId,
-                name: clipMap.get(it.clipId)?.name || it.clipId,
-                timelineStart: it.timelineStart,
-                duration: it.duration,
-                sourceStart: it.sourceStart,
-                sourceEnd: it.sourceEnd,
-                speed: it.speed,
-                volume: it.volume,
-                muted: it.muted,
-                scale: it.scale,
-                rotation: it.rotation,
-                fitMode: it.fitMode,
-                transitionIn: it.transitionIn,
-                transitionOut: it.transitionOut
-              })),
-              colorPreset: project.settings.colorPreset,
-              letterbox: project.settings.letterbox,
-              targetFps: project.settings.targetFps,
-              watermarkText: project.settings.watermarkText,
-              subtitleCount: project.textLayers.length
-            }
-          : undefined;
-
-      setBusyLabel('AI analizuje polecenia, historię, cięcia, karty, przejścia i kolory…');
+      setBusyLabel('Chmura Gemini analizuje kompozycję i plan montażu…');
       const res = await fetch('/api/smart-montage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -353,7 +412,7 @@ export function SmartMontageModal({
           subtitleStyle,
           hasMusicTrack: Boolean(musicTrack),
           musicTrackName: musicTrack?.name,
-          musicBpm: musicTrack?.bpm,
+          musicBpm: beatSync ? customBpm : musicTrack?.bpm,
           musicDurationSec: musicTrack?.duration,
           hasVoiceover,
           feedback: withFeedback ? feedback : undefined
@@ -362,7 +421,40 @@ export function SmartMontageModal({
 
       const data = (await res.json().catch(() => ({}))) as { plan?: unknown; error?: string };
       if (!res.ok || !data.plan) {
-        throw new Error(data.error || 'Nie udało się wygenerować planu montażu.');
+        // Graceful fallback to local smart montage if Gemini API key is missing or errored
+        const localFallback = generateLocalSmartMontagePlan(chosenClips, currentTimeline?.items, {
+          prompt,
+          pacing,
+          targetAspectRatio: targetAspect,
+          targetDurationSec: targetDuration > 0 ? targetDuration : undefined,
+          introText,
+          outroText,
+          includeCards,
+          includeTransitions,
+          includeColor,
+          muteOriginalAudio,
+          subtitleStyle,
+          hasMusicTrack: Boolean(musicTrack),
+          musicBpm: beatSync ? customBpm : undefined,
+          musicDurationSec: musicTrack?.duration,
+          beatSync,
+          boostFavorites,
+          trimSilence
+        });
+        if (muteOriginalAudio) {
+          localFallback.muteOriginalAudio = true;
+          localFallback.clips = localFallback.clips.map((c) => ({ ...c, muted: true }));
+        }
+        setPlan(localFallback);
+        setApplyToggles({
+          applyOrderAndCuts: true,
+          applyTransitions: includeTransitions,
+          applyCards: includeCards,
+          applyColorAndFormat: includeColor
+        });
+        setStep('preview');
+        if (withFeedback) setFeedback('');
+        return;
       }
 
       const validated = sanitizeSmartMontagePlan(data.plan, chosenClips, targetAspect, {
@@ -372,7 +464,7 @@ export function SmartMontageModal({
         includeCards,
         includeTransitions,
         includeColor,
-        musicBpm: musicTrack?.bpm
+        musicBpm: beatSync ? customBpm : musicTrack?.bpm
       });
       if (muteOriginalAudio) {
         validated.muteOriginalAudio = true;
@@ -505,11 +597,45 @@ export function SmartMontageModal({
 
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto studio-scroll custom-scrollbar px-5 py-4 space-y-5 text-xs">
-          {aiReady === false && (
+          {/* Engine Selector */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[#A9B3C1] font-semibold text-[11px]">
+              <span>SILNIK MONTAŻYSTY AI</span>
+              <span className="text-[#00C2CB]">
+                {engineMode === 'local_ai' ? '100% Darmowy · Działa offline' : 'Chmura Google Gemini'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0B0C0E] border border-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => setEngineMode('local_ai')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  engineMode === 'local_ai'
+                    ? 'bg-[#00C2CB] text-[#071618] shadow-sm'
+                    : 'text-[#A9B3C1] hover:text-white'
+                }`}
+              >
+                <span>⚡ Lokalny AI (Darmowy)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setEngineMode('gemini_cloud')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  engineMode === 'gemini_cloud'
+                    ? 'bg-[#00C2CB] text-[#071618] shadow-sm'
+                    : 'text-[#A9B3C1] hover:text-white'
+                }`}
+              >
+                <span>☁️ Chmura Gemini</span>
+              </button>
+            </div>
+          </div>
+
+          {engineMode === 'gemini_cloud' && aiReady === false && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 flex items-start gap-2.5 text-amber-200">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Klucz AI nie jest jeszcze skonfigurowany na serwerze. Uzupełnij GEMINI_API_KEY w Settings &gt; Secrets, aby uruchomić automatyczny montaż.
+                Klucz AI nie jest skonfigurowany na serwerze. Możesz przełączyć się na darmowy silnik lokalny lub dodać GEMINI_API_KEY w Settings &gt; Secrets.
               </span>
             </div>
           )}
@@ -790,45 +916,125 @@ export function SmartMontageModal({
                   <span>Co ma przygotować AI</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {[
-                    { checked: includeTransitions, set: setIncludeTransitions, label: 'Dobierz przejścia' },
-                    { checked: includeCards, set: setIncludeCards, label: 'Karty tekstowe i rozdziały' },
-                    { checked: includeColor, set: setIncludeColor, label: 'Kolory i kadrowanie' },
-                    { checked: generateSubtitles, set: setGenerateSubtitles, label: 'Napisy AI z mowy (PL)' },
-                    { checked: muteOriginalAudio, set: setMuteOriginalAudio, label: 'Wycisz dźwięk z klipów pod muzykę' }
-                  ].map((opt) => (
-                    <label
-                      key={opt.label}
-                      className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={opt.checked}
-                        onChange={(e) => opt.set(e.target.checked)}
-                        className="accent-[#00C2CB] w-4 h-4 rounded"
-                      />
-                      <span className="text-[#F5F7FA]">{opt.label}</span>
-                    </label>
-                  ))}
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={beatSync}
+                      onChange={(e) => setBeatSync(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <div className="flex-1 flex items-center justify-between gap-1">
+                      <span className="text-[#F5F7FA]">Rytm muzyki (Beat-Sync)</span>
+                      {beatSync && (
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="number"
+                            min={50}
+                            max={220}
+                            value={customBpm}
+                            onChange={(e) => setCustomBpm(Math.max(50, Math.min(220, parseInt(e.target.value) || 120)))}
+                            className="w-12 h-6 px-1 text-center bg-[#1D2026] border border-white/[0.15] rounded text-[11px] font-mono text-[#00C2CB]"
+                          />
+                          <span className="text-[10px] text-[#A9B3C1]">BPM</span>
+                        </div>
+                      )}
+                    </div>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={boostFavorites}
+                      onChange={(e) => setBoostFavorites(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <span className="text-[#F5F7FA]">Wyróżnij ulubione ujęcia (★)</span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={trimSilence}
+                      onChange={(e) => setTrimSilence(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <span className="text-[#F5F7FA]">Przytnij statyczny start klipów</span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeTransitions}
+                      onChange={(e) => setIncludeTransitions(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <span className="text-[#F5F7FA]">Dobierz przejścia wideo</span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeCards}
+                      onChange={(e) => setIncludeCards(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <span className="text-[#F5F7FA]">Karty tekstowe i plansze</span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeColor}
+                      onChange={(e) => setIncludeColor(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <span className="text-[#F5F7FA]">Kolorystyka i kadrowanie</span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generateSubtitles}
+                      onChange={(e) => setGenerateSubtitles(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <span className="text-[#F5F7FA]">Napisy AI z mowy (PL)</span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={muteOriginalAudio}
+                      onChange={(e) => setMuteOriginalAudio(e.target.checked)}
+                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                    />
+                    <span className="text-[#F5F7FA]">Wycisz dźwięk z klipów pod muzykę</span>
+                  </label>
                 </div>
 
                 {generateSubtitles && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="text-[#A9B3C1] mr-1">Styl napisów:</span>
-                    {SUBTITLE_STYLE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSubtitleStyle(opt.id)}
-                        className={`h-8 px-3 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
-                          subtitleStyle === opt.id
-                            ? 'bg-[#00C2CB]/18 text-[#2DD4DF] border border-[#00C2CB]/45'
-                            : 'bg-[#0B0C0E] text-[#A9B3C1] border border-white/[0.08] hover:text-white'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div className="space-y-1.5 pt-1">
+                    <span className="text-[#A9B3C1] text-[11px] font-semibold block">Styl napisów AI:</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {SUBTITLE_STYLE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSubtitleStyle(opt.id)}
+                          className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-all flex items-center gap-1.5 ${
+                            subtitleStyle === opt.id
+                              ? 'bg-[#00C2CB] text-[#071618] shadow-sm scale-102'
+                              : 'bg-[#0B0C0E] text-[#A9B3C1] border border-white/[0.08] hover:text-white hover:border-white/20'
+                          }`}
+                        >
+                          {opt.badge && <span>{opt.badge}</span>}
+                          <span>{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

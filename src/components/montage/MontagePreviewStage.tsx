@@ -24,6 +24,7 @@ import {
   computeKaraokeWordIndexForLayer,
   formatTimePrecise,
   getSubtitleStylePalette,
+  isWordSyncedSubtitleStyle,
   wrapSubtitleLines
 } from '../../core/timelineEngine';
 import {
@@ -796,10 +797,10 @@ export function MontagePreviewStage({
               const lines = wrapSubtitleLines(sub.text, aspectMode === '9:16' ? 24 : 40);
               const livePosY = subDrag && subDrag.subId === sub.id ? subDrag.posY : sub.positionY;
               const canDragSub = Boolean(onUpdateSubtitlePosition);
-              const activeWordIdx =
-                sub.style === 'karaoke'
-                  ? computeKaraokeWordIndexForLayer(sub, currentTime)
-                  : -1;
+              const isWordSynced = isWordSyncedSubtitleStyle(sub.style);
+              const activeWordIdx = isWordSynced
+                ? computeKaraokeWordIndexForLayer(sub, currentTime)
+                : -1;
               let wordCursor = 0;
 
               return (
@@ -869,15 +870,70 @@ export function MontagePreviewStage({
                       border: palette.borderColor ? `1px solid ${palette.borderColor}` : 'none'
                     }}
                   >
-                    {sub.style === 'karaoke'
+                    {isWordSynced
                       ? lines.map((line, i) => {
                           const words = line.split(/\s+/).filter(Boolean);
                           return (
-                            <div key={i}>
+                            <div key={i} className="my-0.5">
                               {words.map((word, wi) => {
                                 const idx = wordCursor++;
                                 const isActive = idx === activeWordIdx;
                                 const isPast = idx < activeWordIdx;
+
+                                if (sub.style === 'youtube_block' && isActive) {
+                                  return (
+                                    <span
+                                      key={`${i}_${wi}`}
+                                      className="inline-block bg-[#FFD600] text-black font-black px-1.5 py-0.5 rounded shadow-md mx-0.5 transform scale-105"
+                                      style={{ textShadow: 'none' }}
+                                    >
+                                      {word}
+                                      {wi < words.length - 1 ? ' ' : ''}
+                                    </span>
+                                  );
+                                }
+
+                                if (sub.style === 'tiktok_bounce') {
+                                  return (
+                                    <span
+                                      key={`${i}_${wi}`}
+                                      className={`inline-block transition-transform duration-75 ${
+                                        isActive
+                                          ? 'text-[#FFE600] font-black transform scale-115 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
+                                          : isPast
+                                            ? 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]'
+                                            : 'text-white/80'
+                                      }`}
+                                    >
+                                      {word}
+                                      {wi < words.length - 1 ? ' ' : ''}
+                                    </span>
+                                  );
+                                }
+
+                                if (sub.style === 'reel_glow') {
+                                  return (
+                                    <span
+                                      key={`${i}_${wi}`}
+                                      className="inline-block transition-all duration-100"
+                                      style={{
+                                        color: isActive
+                                          ? '#00F0FF'
+                                          : isPast
+                                            ? '#FFFFFF'
+                                            : palette.textColor,
+                                        textShadow: isActive
+                                          ? '0 0 10px #00F0FF, 0 0 20px rgba(0, 240, 255, 0.7)'
+                                          : undefined,
+                                        fontWeight: isActive ? 900 : palette.fontWeight
+                                      }}
+                                    >
+                                      {word}
+                                      {wi < words.length - 1 ? ' ' : ''}
+                                    </span>
+                                  );
+                                }
+
                                 return (
                                   <span
                                     key={`${i}_${wi}`}

@@ -1196,6 +1196,22 @@ export interface SubtitleStylePalette {
   textShadow: string;
   strokeColor: string | null;
   fontWeight: number;
+  glowColor?: string | null;
+  activeBadgeBg?: string | null;
+  activeBadgeText?: string | null;
+  bounceScale?: number;
+}
+
+/**
+ * Checks if a given subtitle style uses dynamic word-by-word animation and sync.
+ */
+export function isWordSyncedSubtitleStyle(style: SubtitleStyle): boolean {
+  return (
+    style === 'karaoke' ||
+    style === 'tiktok_bounce' ||
+    style === 'reel_glow' ||
+    style === 'youtube_block'
+  );
 }
 
 /**
@@ -1215,6 +1231,43 @@ export function getSubtitleStylePalette(
       textShadow: '0 2px 8px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.9)',
       strokeColor: 'rgba(7, 8, 10, 0.88)',
       fontWeight: 700
+    };
+  }
+  if (style === 'tiktok_bounce') {
+    return {
+      backgroundColor: customBackground || 'rgba(0, 0, 0, 0.65)',
+      textColor: customColor && customColor !== '#D5D8DE' ? customColor : '#FFFFFF',
+      activeWordColor: '#FFE600',
+      borderColor: 'rgba(255, 230, 0, 0.45)',
+      textShadow: '0 2px 6px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.9)',
+      strokeColor: '#000000',
+      fontWeight: 900,
+      bounceScale: 1.18
+    };
+  }
+  if (style === 'reel_glow') {
+    return {
+      backgroundColor: customBackground || 'rgba(8, 12, 22, 0.82)',
+      textColor: customColor && customColor !== '#D5D8DE' ? customColor : '#E2E8F0',
+      activeWordColor: '#00F0FF',
+      borderColor: 'rgba(0, 240, 255, 0.45)',
+      textShadow: '0 0 10px rgba(0, 240, 255, 0.85), 0 0 20px rgba(0, 240, 255, 0.5)',
+      strokeColor: null,
+      fontWeight: 800,
+      glowColor: '#00F0FF'
+    };
+  }
+  if (style === 'youtube_block') {
+    return {
+      backgroundColor: customBackground || 'rgba(12, 14, 18, 0.84)',
+      textColor: customColor && customColor !== '#D5D8DE' ? customColor : '#FFFFFF',
+      activeWordColor: '#000000',
+      borderColor: 'rgba(255, 214, 0, 0.4)',
+      textShadow: '0 1px 4px rgba(0,0,0,0.75)',
+      strokeColor: null,
+      fontWeight: 800,
+      activeBadgeBg: '#FFD600',
+      activeBadgeText: '#000000'
     };
   }
   if (style === 'karaoke') {
