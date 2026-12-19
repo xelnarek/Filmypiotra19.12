@@ -321,6 +321,9 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
         hasAudio: Boolean(clip.hasAudio),
         category: clip.category || 'unassigned',
         size: Math.max(0, Math.round(Number(clip.size) || 0)),
+        ...(typeof clip.fileLastModified === 'number' && clip.fileLastModified > 0
+          ? { fileLastModified: Math.floor(clip.fileLastModified) }
+          : {}),
         isFavorite: Boolean(clip.isFavorite),
         tags: (clip.tags || []).filter((t): t is string => typeof t === 'string').slice(0, 20),
         createdAt: clip.createdAt || serverTimestamp(),
@@ -463,6 +466,9 @@ export async function loadCloudProject(projectId: string): Promise<ProjectState 
         orientation,
         fps: Math.max(0, Math.min(240, Number(data.fps) || 30)),
         size: Number(data.size || 0),
+        ...(Number(data.fileLastModified) > 0
+          ? { fileLastModified: Math.floor(Number(data.fileLastModified)) }
+          : {}),
         category: data.category || 'unassigned',
         status: 'unused',
         usageCount: 0,
