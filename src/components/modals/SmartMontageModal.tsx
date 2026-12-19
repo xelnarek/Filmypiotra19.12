@@ -37,13 +37,12 @@ import {
   type SmartMontagePacing,
   type SmartMontagePlan
 } from '../../core/smartMontage';
-import { COLOR_GRADE_PRESETS, formatTimeSimple } from '../../core/timelineEngine';
+import { COLOR_GRADE_PRESETS, formatTimeSimple, getTotalTimelineDuration } from '../../core/timelineEngine';
 import {
   buildSubtitleLayersFromTranscription,
   extractTimelineSpeechPcmWindows,
   transcribeProjectSubtitles
 } from '../../core/audioExtractor';
-import { getTotalTimelineDuration } from '../../core/timelineEngine';
 import { mapWhisperWordsToTextLayers, mergeGeneratedSubtitleLayers } from '../../core/localWhisper';
 import { runLocalWhisperInWorker } from '../../core/whisperClient';
 
@@ -192,7 +191,7 @@ export function SmartMontageModal({
     fetch('/api/capabilities')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (active && data) setAiReady(Boolean(data.smartMontage ?? data.aiSubtitles));
+        if (active) setAiReady(Boolean(data?.smartMontage ?? data?.aiSubtitles));
       })
       .catch(() => {
         if (active) setAiReady(false);
