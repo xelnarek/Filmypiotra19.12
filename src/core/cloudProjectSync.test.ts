@@ -16,7 +16,7 @@ function makeProject(
     name: 'Cloud project',
     createdAt: '2026-12-19T00:00:00.000Z',
     updatedAt: '2026-12-19T00:00:00.000Z',
-    settings: {} as ProjectState['settings'],
+    settings: {} as unknown as ProjectState['settings'],
     mediaLibrary: [],
     timelineItems: [],
     audioTracks: [],
@@ -57,15 +57,25 @@ test('cloud sync reports every exceeded limit instead of silently truncating dat
     createdAt: '2026-12-19T00:00:00.000Z',
     updatedAt: '2026-12-19T00:00:00.000Z'
   };
+  const validSequence = {
+    ...sequence,
+    timelineItems: [],
+    overlayItems: [],
+    audioTracks: [],
+    textLayers: []
+  };
   const project = makeProject({
-    sequences: Array.from(
-      { length: CLOUD_PROJECT_SYNC_LIMITS.sequences + 1 },
-      (_, index) => ({ ...sequence, id: `sequence-${index}` })
-    ) as ProjectState['sequences'],
+    sequences: [
+      sequence,
+      ...Array.from(
+        { length: CLOUD_PROJECT_SYNC_LIMITS.sequences },
+        (_, index) => ({ ...validSequence, id: `sequence-${index}` })
+      )
+    ] as unknown as ProjectState['sequences'],
     mediaLibrary: Array.from(
       { length: CLOUD_PROJECT_SYNC_LIMITS.mediaItems + 1 },
       (_, index) => ({ id: `clip-${index}` })
-    ) as ProjectState['mediaLibrary']
+    ) as unknown as ProjectState['mediaLibrary']
   });
 
   const issues = getCloudProjectSyncLimitIssues(project);
