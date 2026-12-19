@@ -2,13 +2,16 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  type Query,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   where,
   writeBatch
@@ -199,6 +202,40 @@ function stripTextForCloud(layer: TextLayer) {
   };
 }
 
+async function deleteStaleProjectMetadataPages(
+  uid: string,
+  projectId: string,
+  subcollectionName: 'sequences' | 'mediaMeta',
+  retainedIds: readonly string[]
+): Promise<void> {
+  const path = collection(db, 'users', uid, 'projects', projectId, subcollectionName);
+  const retained = new Set(retainedIds);
+  const pageSize = 400;
+  let lastDocumentId: string | null = null;
+
+  while (true) {
+    const pageQuery: Query = lastDocumentId
+      ? query(path, orderBy(documentId()), startAfter(lastDocumentId), limit(pageSize))
+      : query(path, orderBy(documentId()), limit(pageSize));
+    const snapshot = await getDocs(pageQuery);
+    if (snapshot.empty) return;
+
+    // The path is scoped to one user's project. Still verify ownerId before
+    // deleting so legacy or unexpected foreign metadata is never removed.
+    const staleDocuments = snapshot.docs.filter(
+      (entry) => entry.data().ownerId === uid && !retained.has(entry.id)
+    );
+    if (staleDocuments.length > 0) {
+      const batch = writeBatch(db);
+      staleDocuments.forEach((entry) => batch.delete(entry.ref));
+      await batch.commit();
+    }
+
+    lastDocumentId = snapshot.docs[snapshot.docs.length - 1].id;
+    if (snapshot.size < pageSize) return;
+  }
+}
+
 async function performProjectSyncToCloud(project: ProjectState, uid: string): Promise<void> {
   const projectId = safeId(project.id, 'proj');
   const projectPath = `users/${uid}/projects/${projectId}`;
@@ -218,24 +255,7 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
   const projectRef = doc(db, 'users', uid, 'projects', projectId);
 
   try {
-    const [existingSnap, existingSeqSnap, existingMediaSnap] = await Promise.all([
-      getDoc(projectRef),
-      getDocs(
-        query(
-          collection(db, 'users', uid, 'projects', projectId, 'sequences'),
-          where('ownerId', '==', uid),
-          limit(20)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, 'users', uid, 'projects', projectId, 'mediaMeta'),
-          where('ownerId', '==', uid),
-          limit(200)
-        )
-      )
-    ]);
-
+    const existingSnap = await getDoc(projectRef);
     const basePayload: Record<string, unknown> = {
       ownerId: uid,
       name: clampString(clean.name, 120, 'Nowy Projekt'),
@@ -250,9 +270,9 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
       basePayload.driveFolderId = clampString(clean.driveFolderId, 200);
     }
 
-    // One batch keeps the project root and both metadata collections consistent.
-    // Previously the root was written separately and removed clips/sequences were
-    // never deleted, so stale entries reappeared after the next cloud restore.
+    // Write the current project snapshot first. Old metadata is then removed in
+    // paged batches, so legacy projects with hundreds or thousands of stale docs
+    // are fully reconciled instead of inspecting only the first page.
     const batch = writeBatch(db);
     batch.set(projectRef, {
       ...basePayload,
@@ -263,11 +283,9 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
 
     const seqs = clean.sequences;
     const retainedSequenceIds = seqs.map((sequence) => safeId(sequence.id, 'seq'));
-    const existingSequences = new Map(existingSeqSnap.docs.map((snapshot) => [snapshot.id, snapshot]));
     for (const seq of seqs) {
       const seqId = safeId(seq.id, 'seq');
       const seqRef = doc(db, 'users', uid, 'projects', projectId, 'sequences', seqId);
-      const existingSeq = existingSequences.get(seqId);
       const seqPayload = {
         ownerId: uid,
         projectId,
@@ -279,18 +297,10 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
         overlayItems: (seq.overlayItems || []).map(stripOverlayForCloud),
         audioTracks: seq.audioTracks.map(stripAudioForCloud),
         textLayers: seq.textLayers.map(stripTextForCloud),
-        createdAt: existingSeq?.data().createdAt || serverTimestamp(),
+        createdAt: seq.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp()
       };
       batch.set(seqRef, seqPayload);
-    }
-
-    const staleSequenceIds = findStaleCloudDocumentIds(
-      existingSeqSnap.docs.map((snapshot) => snapshot.id),
-      retainedSequenceIds
-    );
-    for (const staleId of staleSequenceIds) {
-      batch.delete(doc(db, 'users', uid, 'projects', projectId, 'sequences', staleId));
     }
 
     const retainedMediaIds = clean.mediaLibrary.map((clip) => safeId(clip.id, 'clip'));
@@ -322,15 +332,12 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
       batch.set(clipRef, metaPayload);
     }
 
-    const staleMediaIds = findStaleCloudDocumentIds(
-      existingMediaSnap.docs.map((snapshot) => snapshot.id),
-      retainedMediaIds
-    );
-    for (const staleId of staleMediaIds) {
-      batch.delete(doc(db, 'users', uid, 'projects', projectId, 'mediaMeta', staleId));
-    }
-
     await batch.commit();
+
+    // Delete stale documents across every page. Keep the current IDs regardless
+    // of their sort position; no silent first-page truncation.
+    await deleteStaleProjectMetadataPages(uid, projectId, 'sequences', retainedSequenceIds);
+    await deleteStaleProjectMetadataPages(uid, projectId, 'mediaMeta', retainedMediaIds);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, projectPath);
   }
