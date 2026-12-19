@@ -412,3 +412,32 @@ svg.lucide {
   width: 18px;
   min-width: 18px;
 }
+
+
+/* Compact editor geometry for phones held sideways and short viewports. */
+@media (max-width: 1023px) and (max-height: 520px) {
+  .mobile-editor-preview {
+    min-height: 88px !important;
+    flex: 1 1 auto;
+  }
+
+  .mobile-editor-timeline {
+    max-height: 22dvh !important;
+  }
+
+  .mobile-editor-toolbar {
+    min-height: 42px;
+  }
+
+  .mobile-editor-toolbar button {
+    min-height: 40px;
+  }
+}
+
+/* Keep editor panes fluid between tablet and large desktop widths. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .studio-shell [data-testid="preview-canvas-stage"] {
+    min-width: 0;
+  }
+}
+

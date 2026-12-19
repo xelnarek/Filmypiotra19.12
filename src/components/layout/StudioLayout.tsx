@@ -111,13 +111,13 @@ export function StudioLayout({
 
   useEffect(() => {
     if (!isMoreMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setIsMoreMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [isMoreMenuOpen]);
 
   useEffect(() => {
@@ -189,9 +189,9 @@ export function StudioLayout({
         : 'Zapisz projekt (Ctrl+S)';
 
   return (
-    <div className="studio-shell h-[100dvh] w-full flex flex-col overflow-hidden bg-[#0B0C0E] text-[#F5F7FA]">
-      {/* Sleek Single Top Bar (NO left menu / NO left sidebar — all primary navigation lives on the bottom bar) */}
-      <header className="h-[50px] shrink-0 bg-[#121418]/95 backdrop-blur-md border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(255,255,255,0.03)] px-2.5 sm:px-4 flex items-center justify-between gap-2 sm:gap-4 z-30">
+    <div className="studio-shell h-[100dvh] min-h-0 w-full flex flex-col overflow-hidden bg-[#0B0C0E] text-[#F5F7FA]">
+      {/* Responsive top bar: compact on phones, full navigation on desktop. */}
+      <header className="h-[calc(50px+env(safe-area-inset-top))] shrink-0 pt-[env(safe-area-inset-top)] bg-[#121418]/95 backdrop-blur-md border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(255,255,255,0.03)] px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-3 z-30">
         {/* Zone 1: Brand Mark + Editable Project Title */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
@@ -265,10 +265,40 @@ export function StudioLayout({
           </button>
         </div>
 
+        {/* Desktop primary navigation */}
+        <nav
+          aria-label="Nawigacja główna"
+          className="hidden xl:flex items-center gap-1 shrink-0 rounded-xl border border-white/[0.07] bg-[#0B0C0E] p-1"
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onTabChange(item.id);
+                  setIsMoreMenuOpen(false);
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={`h-8 px-2.5 2xl:px-3 rounded-lg flex items-center justify-center gap-1.5 text-[11px] 2xl:text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-[#00C2CB]/15 text-[#2DD4DF] shadow-[inset_0_0_0_1px_rgba(0,194,203,0.18)]'
+                    : 'text-[#A9B3C1] hover:text-white hover:bg-white/[0.05]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
         {/* Zone 3: Utilities + Save Destination + Export */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* Desktop inline utilities */}
-          <div className="hidden lg:flex items-center gap-1 pr-1.5 mr-0.5 border-r border-white/[0.08]">
+          <div className="hidden 2xl:flex items-center gap-1 pr-1.5 mr-0.5 border-r border-white/[0.08]">
             {utilityTools.map((tool) => {
               const Icon = tool.icon;
               return (
@@ -311,26 +341,14 @@ export function StudioLayout({
             <span className="hidden sm:inline font-mono tabular-nums text-[11px]">{saveLabel}</span>
           </button>
 
-          {activeTab !== 'export' && (
-            <button
-              type="button"
-              onClick={() => onTabChange('export')}
-              aria-label="Eksportuj projekt"
-              title="Eksportuj gotowy film"
-              className="hidden sm:flex h-8 px-3 rounded-lg bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#061517] text-xs font-bold active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
-            >
-              <Download className="w-3.5 h-3.5 stroke-[2.4]" />
-              <span>Eksportuj</span>
-            </button>
-          )}
-
           {/* Mobile compact right-side utilities popover (Formaty / Dysk Google / Zainstaluj) */}
-          <div ref={moreMenuRef} className="relative lg:hidden">
+          <div ref={moreMenuRef} className="relative 2xl:hidden">
             <button
               type="button"
               onClick={() => setIsMoreMenuOpen((prev) => !prev)}
               aria-label="Więcej narzędzi"
               aria-expanded={isMoreMenuOpen}
+              aria-haspopup="menu"
               className="w-8 h-8 flex items-center justify-center rounded-lg bg-[#1B1E24] hover:bg-[#252932] border border-white/[0.07] text-[#B4BECC] hover:text-white active:scale-95 transition-all cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
@@ -340,7 +358,7 @@ export function StudioLayout({
               <div
                 role="menu"
                 aria-label="Dodatkowe narzędzia"
-                className="animate-fade-slide-in absolute right-0 top-10 w-52 rounded-2xl bg-[#161920] border border-white/[0.1] shadow-[0_16px_40px_rgba(0,0,0,0.72)] p-1.5 z-50"
+                className="animate-fade-slide-in absolute right-0 top-10 w-[min(18rem,calc(100vw-1rem))] max-h-[min(70dvh,520px)] overflow-y-auto custom-scrollbar rounded-2xl bg-[#161920] border border-white/[0.1] shadow-[0_16px_40px_rgba(0,0,0,0.72)] p-1.5 z-50"
               >
                 {utilityTools.map((tool) => {
                   const Icon = tool.icon;
@@ -367,14 +385,14 @@ export function StudioLayout({
       </header>
 
       {/* Active View Viewport (100% full width across all breakpoints) */}
-      <main className="flex-1 min-h-0 w-full overflow-hidden flex flex-col pb-[calc(58px+env(safe-area-inset-bottom))] lg:pb-[52px]">
+      <main className="flex-1 min-h-0 w-full overflow-hidden flex flex-col pb-[calc(58px+env(safe-area-inset-bottom))] xl:pb-0">
         {children}
       </main>
 
-      {/* Single Canonical Bottom Navigation Bar (ALWAYS on the bottom — phone & desktop, zero left menu duplication) */}
+      {/* Mobile and tablet navigation; desktop uses the top navigation. */}
       <nav
         aria-label="Nawigacja główna"
-        className="fixed bottom-0 left-0 right-0 z-40 h-[calc(58px+env(safe-area-inset-bottom))] lg:h-[52px] bg-[#121418]/96 backdrop-blur-md border-t border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] px-1.5 lg:px-4 pb-safe lg:pb-0 flex items-center justify-center"
+        className="fixed bottom-0 left-0 right-0 z-40 h-[calc(58px+env(safe-area-inset-bottom))] xl:hidden bg-[#121418]/96 backdrop-blur-md border-t border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] px-1.5 pb-safe flex items-center justify-center"
       >
         <div className="w-full max-w-2xl grid grid-cols-4 gap-1 items-center">
           {NAV_ITEMS.map((item) => {
@@ -386,7 +404,7 @@ export function StudioLayout({
                 type="button"
                 onClick={() => onTabChange(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative flex flex-col lg:flex-row items-center justify-center gap-1 lg:gap-2 min-h-[44px] lg:min-h-[36px] rounded-xl lg:rounded-lg active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap ${
+                className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] rounded-xl active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'text-[#2DD4DF] font-semibold bg-[#00C2CB]/[0.12]'
                     : 'text-[#A9B3C1] hover:text-white hover:bg-white/[0.04] font-medium'
@@ -398,8 +416,8 @@ export function StudioLayout({
                     className="absolute top-0 left-1/2 -translate-x-1/2 w-7 h-[2px] rounded-full bg-[#2DD4DF]"
                   />
                 )}
-                <Icon className="w-[18px] h-[18px] lg:w-4 lg:h-4 shrink-0" />
-                <span className="text-[11px] lg:text-xs leading-none">{item.label}</span>
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <span className="text-[11px] leading-none">{item.label}</span>
               </button>
             );
           })}
