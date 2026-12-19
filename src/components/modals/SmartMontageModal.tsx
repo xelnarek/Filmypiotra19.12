@@ -355,9 +355,12 @@ export function SmartMontageModal({
         setBusyLabel('Lokalny reżyser przygotowuje analizę kadrów...');
         const visualAnalysis = await collectLocalVisualAnalysis();
         setBusyLabel('Układam narrację, tempo i cięcia...');
+        const directorPrompt = [prompt.trim(), withFeedback ? feedback.trim() : '']
+          .filter(Boolean)
+          .join('. ');
         const localPlan = generateLocalSmartMontagePlan(chosenClips, currentTimeline?.items, {
           visualAnalysis,
-          prompt,
+          prompt: directorPrompt,
           pacing,
           targetAspectRatio: targetAspect,
           targetDurationSec: targetDuration > 0 ? targetDuration : undefined,
@@ -997,11 +1000,13 @@ export function SmartMontageModal({
                     <input
                       type="checkbox"
                       checked={beatSync}
+                      disabled={!musicTrack}
+                      title={!musicTrack ? 'Dodaj utwór muzyczny na oś czasu, aby włączyć synchronizację BPM.' : 'Synchronizuj rytm cięć z muzyką.'}
                       onChange={(e) => setBeatSync(e.target.checked)}
-                      className="accent-[#00C2CB] w-4 h-4 rounded"
+                      className="accent-[#00C2CB] w-4 h-4 rounded disabled:opacity-40"
                     />
                     <div className="flex-1 flex items-center justify-between gap-1">
-                      <span className="text-[#F5F7FA]">Rytm muzyki (Beat-Sync)</span>
+                      <span className={musicTrack ? 'text-[#F5F7FA]' : 'text-[#7B8696]'}>Rytm muzyki (Beat-Sync)</span>
                       {beatSync && (
                         <div
                           className="flex items-center gap-1 shrink-0"
@@ -1038,7 +1043,7 @@ export function SmartMontageModal({
                       onChange={(e) => setTrimSilence(e.target.checked)}
                       className="accent-[#00C2CB] w-4 h-4 rounded"
                     />
-                    <span className="text-[#F5F7FA]">Przytnij statyczny start klipów</span>
+                    <span className="text-[#F5F7FA]">Pomiń ok. 0,4 s początku długich klipów</span>
                   </label>
 
                   <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] cursor-pointer">
