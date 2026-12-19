@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Headphones,
   Loader2,
   Mic,
   Music,
@@ -610,6 +611,20 @@ export function AudioPanel({
                       <span className="text-xs font-medium text-white truncate">{track.name}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateAudioTrack(track.id, { solo: !track.solo })}
+                        aria-label={track.solo ? `Wyłącz solo: ${track.name}` : `Odsłuchuj tylko: ${track.name}`}
+                        aria-pressed={Boolean(track.solo)}
+                        title={track.solo ? 'Wyłącz odsłuch solo tej ścieżki' : 'Odsłuchuj tylko tę ścieżkę'}
+                        className={`w-8 h-8 flex items-center justify-center rounded-md cursor-pointer transition-colors ${
+                          track.solo
+                            ? 'bg-amber-400/20 text-amber-300'
+                            : 'text-[#A9B3C1] hover:text-white hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <Headphones className="w-3.5 h-3.5" />
+                      </button>
                       {!isVoice && !isSfx && (
                         <button
                           type="button"
