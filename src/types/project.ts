@@ -48,6 +48,8 @@ export interface MediaClip {
   orientation: 'landscape' | 'portrait' | 'square';
   fps: number;
   size: number;
+  /** Original source file modification time, used to skip exact repeated imports. */
+  fileLastModified?: number;
   category: ClipCategory;
   status: 'used' | 'unused';
   usageCount: number;
