@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectProjectMediaBlobs } from './projectMediaPersistence';
+import { collectProjectMediaBlobs, restoreProjectMediaFromBlobStore } from './projectMediaPersistence';
 import { DEFAULT_PROJECT_SETTINGS } from './timelineEngine';
 import type { AudioTrackItem, MediaClip, ProjectState } from '../types/project';
 
@@ -148,4 +148,73 @@ test('rejects a project with an external media entry that has no source file', a
     collectProjectMediaBlobs(project),
     /missing-source\.mp4/
   );
+});
+
+
+test('restoreProjectMediaFromBlobStore rehydrates local media, linked audio, sequence audio and generated SFX', async () => {
+  const videoBlob = new Blob(['video-binary'], { type: 'video/mp4' });
+  const audioBlob = new Blob(['music-binary'], { type: 'audio/wav' });
+  const voiceBlob = new Blob(['voice-binary'], { type: 'audio/webm' });
+  const project = makeProject(
+    [
+      makeClip('clip-video', 'video', 'source.mp4'),
+      makeClip('clip-audio', 'audio', 'music.wav'),
+      makeClip('demo-sample', 'image', 'sample.jpg', undefined, '/assets/sample.jpg')
+    ],
+    [
+      makeAudioTrack('track-linked', 'music.wav', {
+        trackType: 'music',
+        mediaClipId: 'clip-audio'
+      }),
+      makeAudioTrack('track-standalone', 'voiceover.webm')
+    ],
+    [
+      makeAudioTrack('track-sequence', 'sequence-voice.webm'),
+      makeAudioTrack('track-sfx', 'Whoosh', { trackType: 'sfx', sfxId: 'sfx_whoosh_soft' })
+    ]
+  );
+  const blobs = new Map<string, Blob>([
+    ['clip-video', videoBlob],
+    ['clip-audio', audioBlob],
+    ['track-standalone', voiceBlob],
+    ['track-sequence', new Blob(['sequence-voice'], { type: 'audio/webm' })]
+  ]);
+  const loadedIds: string[] = [];
+
+  const restored = await restoreProjectMediaFromBlobStore(project, {
+    loadBlob: async (id) => {
+      loadedIds.push(id);
+      return blobs.get(id) || null;
+    },
+    createObjectUrl: (file) => `blob:restored/${file.name}`,
+    isObjectUrlAlive: (url) => Boolean(url?.startsWith('blob:restored/')),
+    getSfxObjectUrl: (id) => `blob:sfx/${id}`,
+    createFile: (blob, name, type) => ({
+      name,
+      size: blob.size,
+      type
+    } as File)
+  });
+
+  assert.equal(restored.mediaLibrary.find((clip) => clip.id === 'clip-video')?.objectUrl, 'blob:restored/source.mp4');
+  assert.equal(restored.mediaLibrary.find((clip) => clip.id === 'clip-audio')?.objectUrl, 'blob:restored/music.wav');
+  assert.equal(restored.audioTracks.find((track) => track.id === 'track-linked')?.objectUrl, 'blob:restored/music.wav');
+  assert.equal(restored.audioTracks.find((track) => track.id === 'track-standalone')?.objectUrl, 'blob:restored/voiceover.webm');
+  assert.equal(restored.sequences[0].audioTracks.find((track) => track.id === 'track-sequence')?.objectUrl, 'blob:restored/sequence-voice.webm');
+  assert.equal(restored.sequences[0].audioTracks.find((track) => track.id === 'track-sfx')?.objectUrl, 'blob:sfx/sfx_whoosh_soft');
+  assert.equal(restored.mediaLibrary.find((clip) => clip.id === 'demo-sample')?.objectUrl, '/assets/sample.jpg');
+  assert.equal(loadedIds.includes('demo-sample'), false);
+});
+
+test('restoreProjectMediaFromBlobStore leaves genuinely missing files for recovery UI', async () => {
+  const project = makeProject([makeClip('missing-video', 'video', 'missing.mp4')], []);
+  const restored = await restoreProjectMediaFromBlobStore(project, {
+    loadBlob: async () => null,
+    createObjectUrl: () => 'blob:should-not-exist',
+    isObjectUrlAlive: () => false,
+    getSfxObjectUrl: (id) => `blob:sfx/${id}`,
+    createFile: () => ({ name: 'unused', size: 0, type: 'video/mp4' } as File)
+  });
+
+  assert.equal(restored.mediaLibrary[0].objectUrl, '');
 });
