@@ -327,7 +327,6 @@ export const studioStorage = {
     } finally {
       db.close();
     }
-    await pruneUnreferencedMediaBlobs().catch(() => undefined);
   },
 
   /**
