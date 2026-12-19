@@ -1181,6 +1181,7 @@ function uploadBlobToResumableUri(
       if (retryCount >= maxRetries) {
         throw new Error('Nie udało się wznowić przesyłania pliku na Dysk Google po kilku próbach.');
       }
+      const previousOffset = nextOffset;
       await new Promise((resolve) => setTimeout(resolve, 500 * Math.pow(2, retryCount)));
       const state = await queryResumableUploadState(uploadUrl, blob.size, mimeType);
       if (state.completedFile) {
@@ -1189,7 +1190,7 @@ function uploadBlobToResumableUri(
       }
       nextOffset = Math.max(nextOffset, state.nextOffset);
       reportProgress(nextOffset);
-      retryCount += 1;
+      retryCount = nextOffset > previousOffset ? 0 : retryCount + 1;
     }
 
     // The final chunk should normally return the completed file (200/201).
