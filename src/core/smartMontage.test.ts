@@ -354,3 +354,17 @@ test('local director caps the number of shots in short edits instead of creating
   assert.ok(plan.clips.every((item) => (item.sourceEnd - item.sourceStart) >= 0.8));
   assert.ok(getSmartMontagePlannedDuration(plan) <= 8.1);
 });
+
+
+test('local director applies explicit colour and pacing requests from natural language prompts', () => {
+  const clip = makeClip({ id: 'cinema', type: 'video', duration: 24 });
+  const plan = generateLocalSmartMontagePlan([clip], undefined, {
+    prompt: 'Spokojniej, chłodniejszy obraz, więcej przestrzeni',
+    includeCards: false,
+    includeTransitions: false,
+    boostFavorites: false
+  });
+
+  assert.equal(plan.colorPreset, 'nordic_frost');
+  assert.match(plan.summary, /Spokojny/);
+});
