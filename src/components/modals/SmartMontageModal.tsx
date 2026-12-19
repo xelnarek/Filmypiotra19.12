@@ -27,19 +27,25 @@ import type {
 } from '../../types/project';
 import {
   applySmartMontagePlan,
+  analyzeSmartMontageFrames,
   extractClipKeyframes,
   generateLocalSmartMontagePlan,
   getSmartMontagePlannedDuration,
   sanitizeSmartMontagePlan,
   type SmartMontageApplyToggles,
+  type SmartMontageClipVisualInsight,
   type SmartMontagePacing,
   type SmartMontagePlan
 } from '../../core/smartMontage';
 import { COLOR_GRADE_PRESETS, formatTimeSimple } from '../../core/timelineEngine';
 import {
   buildSubtitleLayersFromTranscription,
+  extractTimelineSpeechPcmWindows,
   transcribeProjectSubtitles
 } from '../../core/audioExtractor';
+import { getTotalTimelineDuration } from '../../core/timelineEngine';
+import { mapWhisperWordsToTextLayers, mergeGeneratedSubtitleLayers } from '../../core/localWhisper';
+import { runLocalWhisperInWorker } from '../../core/whisperClient';
 
 interface SmartMontageModalProps {
   isOpen: boolean;
@@ -281,6 +287,33 @@ export function SmartMontageModal({
     });
   };
 
+  const collectLocalVisualAnalysis = async (): Promise<Record<string, SmartMontageClipVisualInsight>> => {
+    const analysis: Record<string, SmartMontageClipVisualInsight> = {};
+    const clipsToInspect = chosenClips.slice(0, 12);
+    let cursor = 0;
+    let completed = 0;
+    const workerCount = Math.min(3, clipsToInspect.length);
+
+    const worker = async () => {
+      while (cursor < clipsToInspect.length) {
+        const index = cursor++;
+        const clip = clipsToInspect[index];
+        setBusyLabel(`Lokalna analiza klatek (${completed + 1}/${clipsToInspect.length}): ${clip.name}`);
+        try {
+          const frames = await extractClipKeyframes(clip, 240);
+          const insight = await analyzeSmartMontageFrames(frames);
+          if (insight) analysis[clip.id] = insight;
+        } catch {
+          // A media decoding issue only skips visual scoring for this clip.
+        }
+        completed++;
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return analysis;
+  };
+
   const handleGenerate = async (withFeedback = false) => {
     if (chosenClips.length === 0) {
       setErrorMsg('Wybierz lub dodaj co najmniej jedno wideo albo zdjęcie.');
@@ -320,10 +353,11 @@ export function SmartMontageModal({
           : undefined;
 
       if (engineMode === 'local_ai') {
-        setBusyLabel('Lokalny Montażysta AI układa narrację, tempo i cięcia...');
-        await new Promise((r) => setTimeout(r, 350));
-
+        setBusyLabel('Lokalny reżyser przygotowuje analizę kadrów...');
+        const visualAnalysis = await collectLocalVisualAnalysis();
+        setBusyLabel('Układam narrację, tempo i cięcia...');
         const localPlan = generateLocalSmartMontagePlan(chosenClips, currentTimeline?.items, {
+          visualAnalysis,
           prompt,
           pacing,
           targetAspectRatio: targetAspect,
@@ -491,12 +525,16 @@ export function SmartMontageModal({
     if (!plan) return;
     setErrorMsg('');
     const nextProject = applySmartMontagePlan(project, plan, applyToggles);
-    const hasSpeechClips = nextProject.timelineItems.some((item) => {
-      const clip = clipMap.get(item.clipId);
-      return clip?.type === 'video' && clip.hasAudio && !item.muted;
-    });
+    const hasSpeechSources =
+      nextProject.timelineItems.some((item) => {
+        const clip = clipMap.get(item.clipId);
+        return clip?.type === 'video' && clip.hasAudio && !item.muted;
+      }) ||
+      nextProject.audioTracks.some(
+        (track) => track.trackType === 'voiceover' && !track.muted && Boolean(track.objectUrl)
+      );
 
-    if (!generateSubtitles || !hasSpeechClips || aiReady === false) {
+    if (!generateSubtitles || !hasSpeechSources) {
       if (!appliedPlanRef.current) {
         onApplyPlanProject(nextProject);
         appliedPlanRef.current = true;
@@ -507,21 +545,51 @@ export function SmartMontageModal({
 
     setIsBusy(true);
     try {
-      const { segments, totalDurationSec } = await transcribeProjectSubtitles(
-        nextProject,
-        setBusyLabel
-      );
-      const subs = buildSubtitleLayersFromTranscription(
-        segments,
-        totalDurationSec,
-        plan.subtitleStyle || subtitleStyle
-      );
-      if (appliedPlanRef.current) {
-        // Montage was already applied on previous attempt; update with subtitles cleanly
-        onApplyPlanProject(project, subs);
+      let generated: TextLayer[] = [];
+      const subtitleStyleToUse = plan.subtitleStyle || subtitleStyle;
+
+      if (engineMode === 'gemini_cloud' && aiReady === true) {
+        setBusyLabel('Gemini rozpoznaje polską mowę i synchronizuje napisy...');
+        const { segments, totalDurationSec } = await transcribeProjectSubtitles(
+          nextProject,
+          setBusyLabel
+        );
+        generated = buildSubtitleLayersFromTranscription(
+          segments,
+          totalDurationSec,
+          subtitleStyleToUse
+        );
       } else {
-        onApplyPlanProject(nextProject, subs);
+        setBusyLabel('Przygotowuję dźwięk z gotowego montażu...');
+        const { windows, totalDurationSec } = await extractTimelineSpeechPcmWindows(
+          nextProject,
+          setBusyLabel
+        );
+        if (windows.length > 0) {
+          setBusyLabel('Whisper Large v3 Turbo rozpoznaje polską mowę...');
+          const result = await runLocalWhisperInWorker('local_webgpu', windows, {
+            onStatus: setBusyLabel,
+            onFallbackNotice: (notice) => setBusyLabel(notice)
+          });
+          generated = mapWhisperWordsToTextLayers(
+            result.words,
+            Math.max(totalDurationSec, getTotalTimelineDuration(nextProject.timelineItems)),
+            subtitleStyleToUse
+          );
+        }
+      }
+
+      const mergedSubtitles = mergeGeneratedSubtitleLayers(nextProject.textLayers, generated);
+      if (appliedPlanRef.current) {
+        // The plan is already on the latest project; only update its subtitle layer set.
+        onApplyPlanProject({ ...project, textLayers: mergedSubtitles });
+      } else {
+        onApplyPlanProject({ ...nextProject, textLayers: mergedSubtitles });
         appliedPlanRef.current = true;
+      }
+      if (generated.length === 0) {
+        setErrorMsg('Montaż zastosowano. Nie wykryto polskiej mowy do utworzenia napisów.');
+        return;
       }
       onClose();
     } catch (err) {
@@ -531,8 +599,8 @@ export function SmartMontageModal({
       }
       setErrorMsg(
         err instanceof Error
-          ? `Zastosowano montaż na osi czasu, ale napisy AI nie zostały dodane: ${err.message}`
-          : 'Zastosowano montaż na osi czasu bez napisów AI.'
+          ? `Montaż zastosowano, ale generowanie napisów nie powiodło się: ${err.message}`
+          : 'Montaż zastosowano, ale nie udało się wygenerować napisów.'
       );
     } finally {
       setIsBusy(false);
@@ -545,13 +613,13 @@ export function SmartMontageModal({
       role="dialog"
       aria-modal="true"
       aria-label="Inteligentny Montażysta AI"
-      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
       onClick={() => {
         if (!isBusy) onClose();
       }}
     >
       <div
-        className="animate-sheet-up studio-card w-full sm:max-w-2xl max-h-[92dvh] rounded-t-3xl sm:rounded-2xl bg-[#14161A] border border-white/[0.1] flex flex-col overflow-hidden shadow-2xl"
+        className="animate-sheet-up studio-card w-full sm:max-w-3xl xl:max-w-4xl max-h-[min(94dvh,920px)] rounded-t-3xl sm:rounded-2xl bg-[#14161A] border border-white/[0.1] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <input
@@ -572,7 +640,7 @@ export function SmartMontageModal({
         </div>
 
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-start justify-between gap-3 shrink-0">
+        <div className="px-3 sm:px-5 py-3 sm:py-4 border-b border-white/[0.08] flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
               <Wand2 className="w-4 h-4 text-[#00C2CB] shrink-0" />
@@ -596,13 +664,13 @@ export function SmartMontageModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll custom-scrollbar px-5 py-4 space-y-5 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll custom-scrollbar px-3 sm:px-5 py-3 sm:py-4 space-y-4 sm:space-y-5 text-xs">
           {/* Engine Selector */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[#A9B3C1] font-semibold text-[11px]">
               <span>SILNIK MONTAŻYSTY AI</span>
               <span className="text-[#00C2CB]">
-                {engineMode === 'local_ai' ? '100% Darmowy · Działa offline' : 'Chmura Google Gemini'}
+                {engineMode === 'local_ai' ? 'Lokalna analiza · bez wysyłania plików' : 'Gemini · wymaga serwera API'}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0B0C0E] border border-white/[0.08]">
@@ -615,18 +683,20 @@ export function SmartMontageModal({
                     : 'text-[#A9B3C1] hover:text-white'
                 }`}
               >
-                <span>⚡ Lokalny AI (Darmowy)</span>
+                <span>⚡ Reżyser lokalny</span>
               </button>
               <button
                 type="button"
                 onClick={() => setEngineMode('gemini_cloud')}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                disabled={aiReady !== true || isBusy}
+                title={aiReady === false ? 'Gemini wymaga osobnego serwera API; dostępny jest lokalny reżyser.' : 'Analiza klatek przez Gemini'}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   engineMode === 'gemini_cloud'
                     ? 'bg-[#00C2CB] text-[#071618] shadow-sm'
                     : 'text-[#A9B3C1] hover:text-white'
                 }`}
               >
-                <span>☁️ Chmura Gemini</span>
+                <span>☁️ Gemini — analiza AI</span>
               </button>
             </div>
           </div>
@@ -635,10 +705,18 @@ export function SmartMontageModal({
             <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 flex items-start gap-2.5 text-amber-200">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Klucz AI nie jest skonfigurowany na serwerze. Możesz przełączyć się na darmowy silnik lokalny lub dodać GEMINI_API_KEY w Settings &gt; Secrets.
+                Publiczna wersja na GitHub Pages jest statyczna i nie ma własnego endpointu Gemini. Lokalny reżyser działa bez serwera i nadal przygotuje montaż oraz polskie napisy.
               </span>
             </div>
           )}
+
+          {engineMode === 'local_ai' && (
+            <div className="rounded-xl bg-[#0B0C0E] border border-white/[0.08] px-3 py-2.5 text-[11px] leading-relaxed text-[#A9B3C1]">
+              Reżyser lokalny ocenia ekspozycję, kontrast i szczegóły kadrów, uwzględnia ulubione materiały,
+              proporcje obrazu i rytm BPM. Analizuje maksymalnie 12 wybranych materiałów; pliki nie opuszczają urządzenia.
+            </div>
+          )}
+
 
           {errorMsg && (
             <div className="rounded-xl bg-rose-500/12 border border-rose-500/35 p-3 flex items-start gap-2.5 text-rose-200">
@@ -695,7 +773,7 @@ export function SmartMontageModal({
                     </span>
                   </button>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto studio-scroll custom-scrollbar pr-0.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 max-h-[30dvh] sm:max-h-56 overflow-y-auto studio-scroll custom-scrollbar pr-0.5">
                     {visualClips.map((clip) => {
                       const active = selectedIds.includes(clip.id);
                       return (
@@ -1241,7 +1319,7 @@ export function SmartMontageModal({
         </div>
 
         {/* Sticky Footer */}
-        <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#14161A] flex items-center justify-between gap-3 pb-safe shrink-0">
+        <div className="px-3 sm:px-5 py-3 border-t border-white/[0.08] bg-[#14161A] flex items-center justify-between gap-2 sm:gap-3 pb-safe shrink-0">
           {isBusy ? (
             <div className="flex items-center gap-2.5 text-xs text-[#2DD4DF] min-w-0">
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -1260,7 +1338,7 @@ export function SmartMontageModal({
               <button
                 type="button"
                 onClick={() => void handleApply()}
-                className="h-10 px-5 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="h-10 px-3 sm:px-5 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] text-[#071618] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-4 h-4 stroke-[2.5]" />
                 <span>{appliedPlanRef.current ? 'Ponów napisy AI' : 'Zastosuj na osi'}</span>
@@ -1279,7 +1357,7 @@ export function SmartMontageModal({
                 type="button"
                 disabled={chosenClips.length === 0}
                 onClick={() => void handleGenerate(false)}
-                className="h-10 px-5 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] disabled:opacity-40 text-[#071618] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="h-10 px-3 sm:px-5 rounded-xl bg-[#00C2CB] hover:bg-[#2DD4DF] disabled:opacity-40 text-[#071618] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Wand2 className="w-4 h-4" />
                 <span>Ułóż montaż AI</span>
