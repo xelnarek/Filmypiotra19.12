@@ -31,7 +31,7 @@ import {
 } from '../core/timelineEngine';
 import { createEmptyProject, isLegacyStarterDraft } from '../core/demoProject';
 import { studioStorage, urlRegistry } from '../core/storage';
-import { collectProjectMediaBlobs } from '../core/projectMediaPersistence';
+import { collectProjectMediaBlobs, restoreProjectMediaFromBlobStore } from '../core/projectMediaPersistence';
 import { getOrCreateSfxWavUrl } from '../core/sfxLibrary';
 
 export function useProject() {
@@ -137,81 +137,18 @@ export function useProject() {
     void studioStorage.deleteMediaBlobsIfUnreferenced(candidateBlobIds).catch(() => undefined);
   }, []);
 
-  const hydrateStoredMedia = useCallback(async (source: ProjectState): Promise<ProjectState> => {
-    const restoredClips = await Promise.all(
-      source.mediaLibrary.map(async (clip) => {
-        if (
-          clip.isSample ||
-          clip.file ||
-          (clip.objectUrl && urlRegistry.isAlive(clip.objectUrl))
-        ) {
-          return clip;
-        }
-        const blob = await studioStorage.getMediaBlob(clip.id);
-        if (!blob || blob.size <= 0) return clip;
-        const file = new File([blob], clip.name, {
-          type: blob.type || clip.mimeType || 'video/mp4'
-        });
-        const objectUrl = urlRegistry.create(file);
-        return {
-          ...clip,
-          file,
-          objectUrl,
-          thumbnailUrl: clip.thumbnailUrl || (clip.type === 'image' ? objectUrl : '')
-        };
-      })
-    );
+  const hydrateStoredMedia = useCallback(
+    (source: ProjectState): Promise<ProjectState> =>
+      restoreProjectMediaFromBlobStore(source, {
+        loadBlob: (id) => studioStorage.getMediaBlob(id),
+        createObjectUrl: (file) => urlRegistry.create(file),
+        isObjectUrlAlive: (url) => urlRegistry.isAlive(url),
+        getSfxObjectUrl: (sfxId) => getOrCreateSfxWavUrl(sfxId)
+      }),
+    []
+  );
 
-    const allTracks = Array.from(
-      new Map(
-        [...source.audioTracks, ...source.sequences.flatMap((sequence) => sequence.audioTracks)]
-          .map((track) => [track.id, track])
-      ).values()
-    );
-    const restoredTracks = await Promise.all(
-      allTracks.map(async (track) => {
-        if (track.sfxId) {
-          return { ...track, objectUrl: getOrCreateSfxWavUrl(track.sfxId) };
-        }
-
-        const sourceClip = findAudioSourceClip(track, restoredClips);
-        if (sourceClip?.objectUrl || sourceClip?.file) {
-          return {
-            ...track,
-            mediaClipId: sourceClip.id,
-            file: sourceClip.file,
-            objectUrl: sourceClip.objectUrl || ''
-          };
-        }
-        if (
-          track.file ||
-          (track.objectUrl && urlRegistry.isAlive(track.objectUrl))
-        ) {
-          return track;
-        }
-
-        const blob = await studioStorage.getMediaBlob(track.id);
-        if (!blob || blob.size <= 0) return track;
-        const file = new File([blob], track.name, {
-          type: blob.type || 'audio/webm'
-        });
-        return { ...track, file, objectUrl: urlRegistry.create(file) };
-      })
-    );
-    const tracksById = new Map(restoredTracks.map((track) => [track.id, track]));
-
-    return {
-      ...source,
-      mediaLibrary: restoredClips,
-      audioTracks: source.audioTracks.map((track) => tracksById.get(track.id) || track),
-      sequences: source.sequences.map((sequence) => ({
-        ...sequence,
-        audioTracks: sequence.audioTracks.map((track) => tracksById.get(track.id) || track)
-      }))
-    };
-  }, []);
-
-  // Load saved IndexedDB draft on first mount & restore media blobs
+ on first mount & restore media blobs
   useEffect(() => {
     let active = true;
     studioStorage.loadProjectDraft().then(async (saved) => {
@@ -220,7 +157,6 @@ export function useProject() {
         const migrated = migrateProjectToLatest(saved);
         if (migrated && isLegacyStarterDraft(migrated)) {
           const cleanProject = createEmptyProject();
-          await studioStorage.clearAllBlobs();
           await studioStorage.saveProjectDraft(sanitizeProjectForStorage(cleanProject));
           if (active) {
             cacheLiveRefs(cleanProject);
@@ -230,74 +166,14 @@ export function useProject() {
             setHistoryMeta({ canUndo: false, canRedo: false });
           }
         } else if (migrated) {
-          const restoredClips = await Promise.all(
-            migrated.mediaLibrary.map(async (clip) => {
-              if (clip.objectUrl && urlRegistry.isAlive(clip.objectUrl)) return clip;
-              const blob = await studioStorage.getMediaBlob(clip.id);
-              if (blob && blob.size > 0) {
-                const file = new File([blob], clip.name, {
-                  type: blob.type || clip.mimeType || 'video/mp4'
-                });
-                const freshUrl = urlRegistry.create(file);
-                return {
-                  ...clip,
-                  file,
-                  objectUrl: freshUrl,
-                  thumbnailUrl: clip.thumbnailUrl || (clip.type === 'image' ? freshUrl : '')
-                };
-              }
-              return clip;
-            })
-          );
-
-          const allAudioTracks = Array.from(
-            new Map(
-              [...migrated.audioTracks, ...migrated.sequences.flatMap((sequence) => sequence.audioTracks)]
-                .map((track) => [track.id, track])
-            ).values()
-          );
-          const restoredAllAudio = await Promise.all(
-            allAudioTracks.map(async (track) => {
-              if (track.sfxId) {
-                return {
-                  ...track,
-                  objectUrl: getOrCreateSfxWavUrl(track.sfxId)
-                };
-              }
-              const sourceClip = findAudioSourceClip(track, restoredClips);
-              if (sourceClip?.objectUrl) {
-                return {
-                  ...track,
-                  mediaClipId: sourceClip.id,
-                  file: sourceClip.file,
-                  objectUrl: sourceClip.objectUrl
-                };
-              }
-              if (track.objectUrl && urlRegistry.isAlive(track.objectUrl)) return track;
-              const blob = await studioStorage.getMediaBlob(track.id);
-              if (blob && blob.size > 0) {
-                const file = new File([blob], track.name, { type: blob.type || 'audio/webm' });
-                const freshUrl = urlRegistry.create(file);
-                return { ...track, file, objectUrl: freshUrl };
-              }
-              return track;
-            })
-          );
-          const audioById = new Map(restoredAllAudio.map((track) => [track.id, track]));
-          const restoredAudio = migrated.audioTracks.map((track) => audioById.get(track.id) || track);
-
+          const restored = await hydrateStoredMedia(migrated);
           const hydrated: ProjectState = {
-            ...migrated,
+            ...restored,
             mediaLibrary: syncMediaUsage(
-              restoredClips,
-              migrated.timelineItems,
-              migrated.overlayItems || []
-            ),
-            audioTracks: restoredAudio,
-            sequences: migrated.sequences.map((sequence) => ({
-              ...sequence,
-              audioTracks: sequence.audioTracks.map((track) => audioById.get(track.id) || track)
-            }))
+              restored.mediaLibrary,
+              restored.timelineItems,
+              restored.overlayItems || []
+            )
           };
 
           if (active) {
@@ -314,7 +190,7 @@ export function useProject() {
     return () => {
       active = false;
     };
-  }, [cacheLiveRefs]);
+  }, [cacheLiveRefs, hydrateStoredMedia]);
 
   const commitState = useCallback(
     (updater: (prev: ProjectState) => ProjectState) => {
