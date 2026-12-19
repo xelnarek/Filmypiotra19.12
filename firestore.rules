@@ -39,6 +39,14 @@ service cloud.firestore {
       return res in ['720p', '1080p', '4k', 'vertical_1080p'];
     }
 
+    function isValidOrientation(orientation) {
+      return orientation in ['landscape', 'portrait', 'square'];
+    }
+
+    function isValidClipCategory(category) {
+      return category in ['opening', 'main', 'broll', 'action', 'climax', 'ending', 'unassigned'];
+    }
+
     function isValidProject(data, userId) {
       return data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -76,11 +84,16 @@ service cloud.firestore {
         && data.width is number && data.width >= 0 && data.width <= 16384
         && data.height is number && data.height >= 0 && data.height <= 16384
         && isValidAspect(data.aspectRatio)
+        && isValidOrientation(data.orientation)
+        && data.fps is number && data.fps >= 0 && data.fps <= 240
+        && data.hasAudio is bool
+        && isValidClipCategory(data.category)
         && data.size is number && data.size >= 0
+        && (!('fileLastModified' in data) || (data.fileLastModified is number && data.fileLastModified >= 0 && data.fileLastModified <= 99999999999999))
         && data.isFavorite is bool
         && (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 200))
         && data.tags is list && data.tags.size() <= 20
-        && (data.tags.size() == 0 || data.tags[0] is string)
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 100))
         && data.updatedAt is timestamp;
     }
 
@@ -137,7 +150,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && isValidSequence(incoming(), userId, projectId)
-          && exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
 
         allow update: if isVerified()
           && isOwner(userId)
@@ -163,11 +176,11 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidId(projectId)
           && isValidId(clipId)
-          && incoming().keys().hasAll(['ownerId', 'projectId', 'name', 'type', 'duration', 'width', 'height', 'aspectRatio', 'size', 'isFavorite', 'tags', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'projectId', 'name', 'type', 'duration', 'width', 'height', 'aspectRatio', 'size', 'isFavorite', 'driveFileId', 'tags', 'updatedAt'])
+          && incoming().keys().hasAll(['ownerId', 'projectId', 'name', 'type', 'duration', 'width', 'height', 'aspectRatio', 'orientation', 'fps', 'hasAudio', 'category', 'size', 'isFavorite', 'tags', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'projectId', 'name', 'type', 'duration', 'width', 'height', 'aspectRatio', 'orientation', 'fps', 'hasAudio', 'category', 'size', 'fileLastModified', 'isFavorite', 'driveFileId', 'tags', 'updatedAt'])
           && incoming().updatedAt == request.time
           && isValidMediaMeta(incoming(), userId, projectId)
-          && exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
 
         allow update: if isVerified()
           && isOwner(userId)
@@ -177,7 +190,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().projectId == existing().projectId
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'duration', 'width', 'height', 'aspectRatio', 'size', 'isFavorite', 'driveFileId', 'tags', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'duration', 'width', 'height', 'aspectRatio', 'orientation', 'fps', 'hasAudio', 'category', 'size', 'fileLastModified', 'isFavorite', 'driveFileId', 'tags', 'updatedAt']);
 
         allow delete: if isVerified() && isOwner(userId) && isValidId(projectId) && isValidId(clipId);
       }

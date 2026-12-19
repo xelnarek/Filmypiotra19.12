@@ -68,8 +68,65 @@ function safeId(raw: string, fallbackPrefix: string): string {
 }
 
 function clampString(value: string | undefined, maxLen: number, fallback = ''): string {
-  const trimmed = (value || fallback).trim();
-  return trimmed.slice(0, maxLen);
+  const trimmed = (value ?? '').trim();
+  return (trimmed || fallback).slice(0, maxLen);
+}
+
+const VALID_ASPECT_RATIOS = new Set(['16:9', '9:16', '1:1', '4:3']);
+const VALID_RESOLUTIONS = new Set(['720p', '1080p', '4k', 'vertical_1080p']);
+const VALID_FPS = new Set([24, 30, 60]);
+const VALID_MEDIA_TYPES = new Set(['video', 'image', 'audio']);
+const VALID_ORIENTATIONS = new Set(['landscape', 'portrait', 'square']);
+const VALID_CLIP_CATEGORIES = new Set([
+  'opening',
+  'main',
+  'broll',
+  'action',
+  'climax',
+  'ending',
+  'unassigned'
+]);
+
+function normalizeAspectRatio(value: unknown): '16:9' | '9:16' | '1:1' | '4:3' {
+  return typeof value === 'string' && VALID_ASPECT_RATIOS.has(value)
+    ? (value as '16:9' | '9:16' | '1:1' | '4:3')
+    : '16:9';
+}
+
+function normalizeResolution(value: unknown): '720p' | '1080p' | '4k' | 'vertical_1080p' {
+  return typeof value === 'string' && VALID_RESOLUTIONS.has(value)
+    ? (value as '720p' | '1080p' | '4k' | 'vertical_1080p')
+    : '1080p';
+}
+
+function normalizeTargetFps(value: unknown): 24 | 30 | 60 {
+  return typeof value === 'number' && VALID_FPS.has(value) ? (value as 24 | 30 | 60) : 30;
+}
+
+function normalizeMediaType(value: unknown): 'video' | 'image' | 'audio' {
+  return typeof value === 'string' && VALID_MEDIA_TYPES.has(value)
+    ? (value as 'video' | 'image' | 'audio')
+    : 'video';
+}
+
+function normalizeOrientation(
+  value: unknown,
+  width: number,
+  height: number
+): 'landscape' | 'portrait' | 'square' {
+  if (typeof value === 'string' && VALID_ORIENTATIONS.has(value)) {
+    return value as 'landscape' | 'portrait' | 'square';
+  }
+  if (width === height) return 'square';
+  return width > height ? 'landscape' : 'portrait';
+}
+
+function normalizeClipCategory(
+  value: unknown
+): 'opening' | 'main' | 'broll' | 'action' | 'climax' | 'ending' | 'unassigned' {
+  return typeof value === 'string' && VALID_CLIP_CATEGORIES.has(value)
+    ? (value as 'opening' | 'main' | 'broll' | 'action' | 'climax' | 'ending' | 'unassigned')
+    : 'unassigned';
 }
 
 function toIsoString(val: unknown): string {
@@ -257,19 +314,41 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
 
   try {
     const existingSnap = await getDoc(projectRef);
+    const existingProjectCreatedAt = existingSnap.exists()
+      ? existingSnap.data().createdAt
+      : null;
     const basePayload: Record<string, unknown> = {
       ownerId: uid,
       name: clampString(clean.name, 120, 'Nowy Projekt'),
       activeSequenceId: safeId(clean.activeSequenceId, 'seq'),
-      aspectRatio: clean.settings.aspectRatio,
+      aspectRatio: normalizeAspectRatio(clean.settings.aspectRatio),
       clipCount: clean.mediaLibrary.length,
       totalDurationSec: Math.min(86400, Math.max(0, totalDurationSec)),
       settings: clean.settings,
       updatedAt: serverTimestamp()
     };
-    if (clean.driveFolderId) {
-      basePayload.driveFolderId = clampString(clean.driveFolderId, 200);
+    const driveFolderId = clampString(clean.driveFolderId, 200);
+    if (driveFolderId) {
+      basePayload.driveFolderId = driveFolderId;
     }
+
+    const seqs = clean.sequences;
+    const retainedSequenceIds = seqs.map((sequence) => safeId(sequence.id, 'seq'));
+    // Fetch existing sequence docs so update writes preserve their exact
+    // Firestore Timestamp createdAt instead of sending ISO strings.
+    const existingSeqSnaps = await Promise.all(
+      retainedSequenceIds.map((seqId) =>
+        getDoc(doc(db, 'users', uid, 'projects', projectId, 'sequences', seqId))
+      )
+    );
+    const existingSeqCreatedAtMap = new Map<string, Timestamp>();
+    existingSeqSnaps.forEach((snap) => {
+      if (!snap.exists()) return;
+      const created = snap.data().createdAt;
+      if (created instanceof Timestamp) {
+        existingSeqCreatedAtMap.set(snap.id, created);
+      }
+    });
 
     // Write the current project snapshot first. Old metadata is then removed in
     // paged batches, so legacy projects with hundreds or thousands of stale docs
@@ -277,13 +356,12 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
     const batch = writeBatch(db);
     batch.set(projectRef, {
       ...basePayload,
-      createdAt: existingSnap.exists()
-        ? existingSnap.data().createdAt || serverTimestamp()
-        : serverTimestamp()
+      createdAt:
+        existingProjectCreatedAt instanceof Timestamp
+          ? existingProjectCreatedAt
+          : serverTimestamp()
     });
 
-    const seqs = clean.sequences;
-    const retainedSequenceIds = seqs.map((sequence) => safeId(sequence.id, 'seq'));
     for (const seq of seqs) {
       const seqId = safeId(seq.id, 'seq');
       const seqRef = doc(db, 'users', uid, 'projects', projectId, 'sequences', seqId);
@@ -291,14 +369,14 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
         ownerId: uid,
         projectId,
         name: clampString(seq.name, 120, 'Sekwencja'),
-        aspectRatio: seq.aspectRatio,
-        targetResolution: seq.targetResolution,
-        targetFps: seq.targetFps,
+        aspectRatio: normalizeAspectRatio(seq.aspectRatio),
+        targetResolution: normalizeResolution(seq.targetResolution),
+        targetFps: normalizeTargetFps(seq.targetFps),
         timelineItems: seq.timelineItems.map(stripItemForCloud),
         overlayItems: (seq.overlayItems || []).map(stripOverlayForCloud),
         audioTracks: seq.audioTracks.map(stripAudioForCloud),
         textLayers: seq.textLayers.map(stripTextForCloud),
-        createdAt: seq.createdAt || serverTimestamp(),
+        createdAt: existingSeqCreatedAtMap.get(seqId) || serverTimestamp(),
         updatedAt: serverTimestamp()
       };
       batch.set(seqRef, seqPayload);
@@ -308,30 +386,40 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
     for (const clip of clean.mediaLibrary) {
       const clipId = safeId(clip.id, 'clip');
       const clipRef = doc(db, 'users', uid, 'projects', projectId, 'mediaMeta', clipId);
+      const width = Math.max(0, Math.min(16384, Math.round(Number(clip.width) || 0)));
+      const height = Math.max(0, Math.min(16384, Math.round(Number(clip.height) || 0)));
+      const rawSize = Number(clip.size);
+      const rawFps = Number(clip.fps);
+      const rawLastModified = Number(clip.fileLastModified);
       const metaPayload: Record<string, unknown> = {
         ownerId: uid,
         projectId,
         name: clampString(clip.name, 200, 'Plik'),
-        type: clip.type,
+        type: normalizeMediaType(clip.type),
         duration: Math.max(0, Math.min(86400, Number(clip.duration) || 0)),
-        width: Math.max(0, Math.min(16384, Math.round(Number(clip.width) || 0))),
-        height: Math.max(0, Math.min(16384, Math.round(Number(clip.height) || 0))),
-        aspectRatio: clip.aspectRatio || '16:9',
-        orientation: clip.orientation,
-        fps: Math.max(0, Math.min(240, Number(clip.fps) || 0)),
+        width,
+        height,
+        aspectRatio: normalizeAspectRatio(clip.aspectRatio),
+        orientation: normalizeOrientation(clip.orientation, width, height),
+        fps: Number.isFinite(rawFps) ? Math.max(0, Math.min(240, rawFps)) : 0,
         hasAudio: Boolean(clip.hasAudio),
-        category: clip.category || 'unassigned',
-        size: Math.max(0, Math.round(Number(clip.size) || 0)),
-        ...(typeof clip.fileLastModified === 'number' && clip.fileLastModified > 0
-          ? { fileLastModified: Math.floor(clip.fileLastModified) }
+        category: normalizeClipCategory(clip.category),
+        size: Number.isFinite(rawSize) ? Math.max(0, Math.round(rawSize)) : 0,
+        ...(Number.isFinite(rawLastModified) &&
+        rawLastModified > 0 &&
+        rawLastModified <= 99999999999999
+          ? { fileLastModified: Math.floor(rawLastModified) }
           : {}),
         isFavorite: Boolean(clip.isFavorite),
-        tags: (clip.tags || []).filter((t): t is string => typeof t === 'string').slice(0, 20),
-        createdAt: clip.createdAt || serverTimestamp(),
+        tags: (clip.tags || [])
+          .filter((t): t is string => typeof t === 'string')
+          .map((t) => t.slice(0, 60))
+          .slice(0, 20),
         updatedAt: serverTimestamp()
       };
-      if (clip.driveFileId) {
-        metaPayload.driveFileId = clampString(clip.driveFileId, 200);
+      const driveFileId = clampString(clip.driveFileId, 200);
+      if (driveFileId) {
+        metaPayload.driveFileId = driveFileId;
       }
       batch.set(clipRef, metaPayload);
     }

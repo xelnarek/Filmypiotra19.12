@@ -154,8 +154,30 @@
           "type": "string",
           "enum": ["16:9", "9:16", "1:1", "4:3"]
         },
+        "orientation": {
+          "type": "string",
+          "enum": ["landscape", "portrait", "square"],
+          "description": "Derived or probed media orientation."
+        },
+        "fps": {
+          "type": "number",
+          "description": "Video frame rate (0..240)."
+        },
+        "hasAudio": {
+          "type": "boolean",
+          "description": "Whether the media clip contains an audio stream."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["opening", "main", "broll", "action", "climax", "ending", "unassigned"],
+          "description": "Editorial category assigned to the media clip."
+        },
         "size": {
           "type": "number"
+        },
+        "fileLastModified": {
+          "type": "number",
+          "description": "Optional source file modification timestamp in milliseconds."
         },
         "isFavorite": {
           "type": "boolean"
@@ -172,7 +194,7 @@
           "format": "date-time"
         }
       },
-      "required": ["ownerId", "projectId", "name", "type", "duration", "width", "height", "aspectRatio", "size", "isFavorite", "tags", "updatedAt"]
+      "required": ["ownerId", "projectId", "name", "type", "duration", "width", "height", "aspectRatio", "orientation", "fps", "hasAudio", "category", "size", "isFavorite", "tags", "updatedAt"]
     },
     "ExportRecordDoc": {
       "title": "ExportRecordDoc",
