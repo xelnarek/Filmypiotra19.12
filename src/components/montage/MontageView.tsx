@@ -1063,7 +1063,7 @@ export function MontageView({
         <>
           {/* DESKTOP 3-PANE WORKSPACE */}
           <div className="flex flex-1 min-h-0 gap-2.5 overflow-hidden">
-            <div className="w-[356px] xl:w-[388px] shrink-0 min-h-0">{sharedResourceBrowser}</div>
+            <div className="w-[clamp(240px,27vw,356px)] 2xl:w-[388px] shrink-0 min-w-0 min-h-0 overflow-hidden">{sharedResourceBrowser}</div>
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">
               <MontagePreviewStage
                 playerBoxRef={playerBoxRef}
@@ -1110,7 +1110,7 @@ export function MontageView({
                 onSelectOverlay={(id) => setSelectedOverlayId(id)}
               />
             </div>
-            <div className="w-[268px] xl:w-[296px] shrink-0 min-h-0">{sharedInspector}</div>
+            <div className="w-[clamp(236px,21vw,268px)] 2xl:w-[296px] shrink-0 min-w-0 min-h-0 overflow-y-auto custom-scrollbar">{sharedInspector}</div>
           </div>
 
           {/* Desktop Timeline */}
@@ -1119,7 +1119,7 @@ export function MontageView({
       ) : (
         /* MOBILE CAPCUT LAYOUT: Live Preview + Always-Visible Timeline + Contextual Bottom Bar & Sheet */
         <div className="flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
-          <div className="flex-1 min-h-[195px] flex flex-col">
+          <div className="mobile-editor-preview flex-1 min-h-[clamp(110px,18dvh,190px)] flex flex-col min-w-0">
               <MontagePreviewStage
                 playerBoxRef={playerBoxRef}
                 videoRef={videoRef}
@@ -1166,7 +1166,7 @@ export function MontageView({
               />
             </div>
 
-          <div className="shrink-0 overflow-y-auto max-h-[42dvh] custom-scrollbar">
+          <div className="mobile-editor-timeline shrink-0 overflow-y-auto max-h-[min(34dvh,340px)] custom-scrollbar">
             {timelineEl}
           </div>
 
