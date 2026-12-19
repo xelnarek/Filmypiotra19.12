@@ -38,6 +38,9 @@ test('Drive resumable retry policy retries only transient and rate-limit statuse
   assert.equal(isRetryableDriveUploadStatus(409), true);
   assert.equal(isRetryableDriveUploadStatus(429), true);
   assert.equal(isRetryableDriveUploadStatus(503), true);
+  assert.equal(isRetryableDriveUploadStatus(403, 'rateLimitExceeded'), true);
+  assert.equal(isRetryableDriveUploadStatus(403, 'userRateLimitExceeded'), true);
+  assert.equal(isRetryableDriveUploadStatus(403, 'insufficientFilePermissions'), false);
   assert.equal(isRetryableDriveUploadStatus(404), false);
   assert.equal(isRetryableDriveUploadStatus(401), false);
 });
