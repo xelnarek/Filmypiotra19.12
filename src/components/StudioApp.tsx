@@ -16,6 +16,7 @@ import { probeAudioDuration, probeImageMetadata, probeVideoMetadata } from '../c
 import {
   filterDuplicateImportFiles,
   getMediaClipImportIdentity,
+  getMediaImportIdentity,
   getMediaImportMimeType
 } from '../core/mediaImport';
 import {
