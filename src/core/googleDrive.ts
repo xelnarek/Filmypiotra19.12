@@ -7,6 +7,7 @@ import {
 } from './timelineEngine';
 import { studioStorage, urlRegistry } from './storage';
 import { probeVideoMetadata } from './mediaProber';
+import { getOrCreateSfxWavUrl } from './sfxLibrary';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
@@ -477,6 +478,7 @@ export async function saveProjectToGoogleDrive(
   }> = [];
 
   for (const clip of project.mediaLibrary) {
+    if (clip.isSample) continue;
     const blob = await getBlobFromSource(clip.file, clip.objectUrl, clip.name);
     const mimeType = clip.mimeType || blob.type || 'application/octet-stream';
     const uploaded = await uploadDriveFile(
@@ -504,6 +506,7 @@ export async function saveProjectToGoogleDrive(
   );
 
   for (const track of allAudioTracks) {
+    if (track.sfxId) continue;
     const matchingClip = project.mediaLibrary.find(
       (clip) => clip.type === 'audio' &&
         ((track.mediaClipId && clip.id === track.mediaClipId) ||
@@ -766,6 +769,9 @@ export async function restoreMissingMediaFromGoogleDrive(
   const restoredAudioCache = new Map<string, { file: File; objectUrl: string }>();
 
   const recoverAudioTrack = async <T extends ProjectState['audioTracks'][number]>(track: T): Promise<T> => {
+    if (track.sfxId) {
+      return { ...track, objectUrl: getOrCreateSfxWavUrl(track.sfxId) };
+    }
     if (track.objectUrl) return track;
 
     const linkedClip = findAudioSourceClip(track, updatedMediaLibrary);
@@ -916,6 +922,20 @@ export async function loadProjectFromGoogleDrive(
       allAudioTracks,
       3,
       async (track) => {
+        if (track.sfxId) {
+          return { ...track, objectUrl: getOrCreateSfxWavUrl(track.sfxId) };
+        }
+
+        const linkedClip = findAudioSourceClip(track, mediaLibrary);
+        if (linkedClip?.objectUrl || linkedClip?.file) {
+          return {
+            ...track,
+            mediaClipId: linkedClip.id,
+            file: linkedClip.file,
+            objectUrl: linkedClip.objectUrl || ''
+          };
+        }
+
         const loaded = await loadAsset(`audio:${track.id}`);
         if (!loaded) return track;
         return { ...track, file: loaded.file, objectUrl: loaded.objectUrl };
