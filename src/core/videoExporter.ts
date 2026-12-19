@@ -88,28 +88,35 @@ function wrapCanvasTextByWidth(
   return lines;
 }
 
-function loadImage(src: string): Promise<HTMLImageElement | null> {
+function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
-    const timeout = window.setTimeout(() => {
+    let settled = false;
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      signal?.removeEventListener('abort', handleAbort);
       img.onload = null;
       img.onerror = null;
-      resolve(null);
-    }, 20_000);
+      if (!result) img.src = '';
+      resolve(result);
+    };
+    const handleAbort = () => finish(null);
+    const timeout = window.setTimeout(() => finish(null), 20_000);
+    if (signal?.aborted) {
+      finish(null);
+      return;
+    }
+    signal?.addEventListener('abort', handleAbort, { once: true });
     img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      window.clearTimeout(timeout);
-      resolve(img);
-    };
-    img.onerror = () => {
-      window.clearTimeout(timeout);
-      resolve(null);
-    };
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
     img.src = src;
   });
 }
 
-function loadVideo(src: string): Promise<HTMLVideoElement | null> {
+function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement | null> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
     let settled = false;
@@ -117,6 +124,7 @@ function loadVideo(src: string): Promise<HTMLVideoElement | null> {
       if (settled) return;
       settled = true;
       window.clearTimeout(timeout);
+      signal?.removeEventListener('abort', handleAbort);
       video.onloadeddata = null;
       video.onerror = null;
       if (!loaded) {
@@ -128,7 +136,13 @@ function loadVideo(src: string): Promise<HTMLVideoElement | null> {
       }
       resolve(loaded ? video : null);
     };
+    const handleAbort = () => finish(false);
     const timeout = window.setTimeout(() => finish(video.readyState >= 2), 20_000);
+    if (signal?.aborted) {
+      finish(false);
+      return;
+    }
+    signal?.addEventListener('abort', handleAbort, { once: true });
     video.crossOrigin = 'anonymous';
     video.muted = true;
     video.playsInline = true;
@@ -292,9 +306,36 @@ export async function renderProjectToVideo(
   const overlayVideoCache = new Map<string, HTMLVideoElement>();
   const failedSources = new Set<string>();
 
+  const releaseCachedVideos = () => {
+    videoCache.forEach((video) => {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {}
+    });
+    overlayVideoCache.forEach((video) => {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {}
+    });
+    videoCache.clear();
+    overlayVideoCache.clear();
+    imageCache.clear();
+  };
+
+  const throwIfPreflightAborted = () => {
+    if (!options.signal?.aborted) return;
+    releaseCachedVideos();
+    canvas.remove();
+    throw new Error('Eksport został anulowany.');
+  };
+
   const uniqueClipsToLoad = new Map<string, NonNullable<ReturnType<typeof clipMap.get>>>();
   for (const item of sortedItems) {
-    if (options.signal?.aborted) throw new Error('Eksport został anulowany.');
+    throwIfPreflightAborted();
     const clip = clipMap.get(item.clipId);
     if (!clip) {
       failedSources.add(`Brak materiału o identyfikatorze ${item.clipId}`);
@@ -318,7 +359,7 @@ export async function renderProjectToVideo(
 
   const clipLoadList = Array.from(uniqueClipsToLoad.values());
   for (let i = 0; i < clipLoadList.length; i += 4) {
-    if (options.signal?.aborted) throw new Error('Eksport został anulowany.');
+    throwIfPreflightAborted();
     const batch = clipLoadList.slice(i, i + 4);
     await Promise.all(
       batch.map(async (clip) => {
@@ -328,16 +369,17 @@ export async function renderProjectToVideo(
           return;
         }
         if (clip.type === 'image') {
-          const img = await loadImage(src);
+          const img = await loadImage(src, options.signal);
           if (img) imageCache.set(clip.id, img);
           else failedSources.add(clip.name);
         } else {
-          const vid = await loadVideo(src);
+          const vid = await loadVideo(src, options.signal);
           if (vid) videoCache.set(clip.id, vid);
           else failedSources.add(clip.name);
         }
       })
     );
+    throwIfPreflightAborted();
   }
 
   // Dedicated video elements per V2 video overlay so V2 seeks/playback never collide with V1
@@ -346,7 +388,7 @@ export async function renderProjectToVideo(
     return clipMap.get(ov.clipId)?.type === 'video';
   });
   for (let i = 0; i < videoOverlays.length; i += 4) {
-    if (options.signal?.aborted) throw new Error('Eksport został anulowany.');
+    throwIfPreflightAborted();
     const batch = videoOverlays.slice(i, i + 4);
     await Promise.all(
       batch.map(async (ov) => {
@@ -355,32 +397,13 @@ export async function renderProjectToVideo(
           failedSources.add(ov.name);
           return;
         }
-        const vid = await loadVideo(clip.objectUrl);
+        const vid = await loadVideo(clip.objectUrl, options.signal);
         if (vid) overlayVideoCache.set(ov.id, vid);
         else failedSources.add(clip.name);
       })
     );
+    throwIfPreflightAborted();
   }
-
-  const releaseCachedVideos = () => {
-    videoCache.forEach((video) => {
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    });
-    overlayVideoCache.forEach((video) => {
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    });
-    videoCache.clear();
-    overlayVideoCache.clear();
-    imageCache.clear();
-  };
 
   if (failedSources.size > 0) {
     releaseCachedVideos();
@@ -453,15 +476,7 @@ export async function renderProjectToVideo(
       videoStream = canvas.captureStream(renderFps);
     } catch {
       combinedTracks.forEach((track) => track.stop());
-      videoCache.forEach((video) => {
-        try {
-          video.pause();
-          video.removeAttribute('src');
-          video.load();
-        } catch {}
-      });
-      videoCache.clear();
-      imageCache.clear();
+      releaseCachedVideos();
       canvas.remove();
       throw new Error('Nie udało się uruchomić przechwytywania obrazu. Spróbuj niższej rozdzielczości lub innej przeglądarki.');
     }
@@ -492,12 +507,18 @@ export async function renderProjectToVideo(
       const decodeUrl = async (url: string): Promise<AudioBuffer | null> => {
         if (decodedAudioCache.has(url)) return decodedAudioCache.get(url) || null;
         try {
-          const resp = await fetch(url);
+          const resp = await fetch(url, { signal: options.signal });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const arrBuf = await resp.arrayBuffer();
+          if (options.signal?.aborted) throw new Error('EXPORT_ABORTED');
           const audioBuf = await audioCtx!.decodeAudioData(arrBuf);
+          if (options.signal?.aborted) throw new Error('EXPORT_ABORTED');
           decodedAudioCache.set(url, audioBuf);
           return audioBuf;
-        } catch {
+        } catch (error) {
+          if (options.signal?.aborted || (error instanceof Error && error.message === 'EXPORT_ABORTED')) {
+            throw new Error('Eksport został anulowany.');
+          }
           decodedAudioCache.set(url, null);
           return null;
         }
@@ -661,6 +682,12 @@ export async function renderProjectToVideo(
     } catch (error) {
       if (audioCtx) await audioCtx.close().catch(() => {});
       audioCtx = null;
+      if (options.signal?.aborted || (error instanceof Error && error.message === 'Eksport został anulowany.')) {
+        combinedTracks.forEach((track) => track.stop());
+        releaseCachedVideos();
+        canvas.remove();
+        throw new Error('Eksport został anulowany.');
+      }
       if (shouldMixAudio) {
         audioSetupFailure = error instanceof Error ? error.message : 'Nie udało się przygotować miksu audio.';
       }
