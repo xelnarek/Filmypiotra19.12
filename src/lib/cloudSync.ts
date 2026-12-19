@@ -10,6 +10,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   where,
   writeBatch
@@ -212,16 +213,17 @@ async function deleteStaleProjectMetadataPages(
   let lastDocumentId: string | null = null;
 
   while (true) {
-    const constraints = [
-      where('ownerId', '==', uid),
-      ...(lastDocumentId ? [where(documentId(), '>', lastDocumentId)] : []),
-      orderBy(documentId()),
-      limit(pageSize)
-    ];
-    const snapshot = await getDocs(query(path, ...constraints));
+    const pageQuery = lastDocumentId
+      ? query(path, orderBy(documentId()), startAfter(lastDocumentId), limit(pageSize))
+      : query(path, orderBy(documentId()), limit(pageSize));
+    const snapshot = await getDocs(pageQuery);
     if (snapshot.empty) return;
 
-    const staleDocuments = snapshot.docs.filter((entry) => !retained.has(entry.id));
+    // The path is scoped to one user's project. Still verify ownerId before
+    // deleting so legacy or unexpected foreign metadata is never removed.
+    const staleDocuments = snapshot.docs.filter(
+      (entry) => entry.data().ownerId === uid && !retained.has(entry.id)
+    );
     if (staleDocuments.length > 0) {
       const batch = writeBatch(db);
       staleDocuments.forEach((entry) => batch.delete(entry.ref));
