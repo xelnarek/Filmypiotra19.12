@@ -45,7 +45,7 @@ export function createResumableChunkRange(
  */
 export function parseResumableRange(rangeHeader: string | null, totalBytes: number): number {
   if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0 || !rangeHeader) return 0;
-  const match = rangeHeader.trim().match(/^bytes=0-(\\d+)$/i);
+  const match = rangeHeader.trim().match(/^bytes=0-(\d+)$/i);
   if (!match) return 0;
   const lastReceivedByte = Number(match[1]);
   if (!Number.isSafeInteger(lastReceivedByte) || lastReceivedByte < 0) return 0;
