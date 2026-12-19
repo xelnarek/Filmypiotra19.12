@@ -52,6 +52,10 @@ export function parseResumableRange(rangeHeader: string | null, totalBytes: numb
   return Math.min(totalBytes, lastReceivedByte + 1);
 }
 
-export function isRetryableDriveUploadStatus(status: number): boolean {
-  return status === 408 || status === 409 || status === 429 || status >= 500;
+export function isRetryableDriveUploadStatus(status: number, message = ''): boolean {
+  const lowerMessage = message.toLowerCase();
+  const isRateLimited =
+    status === 403 &&
+    /ratelimit|rate.?limit|user.?rate.?limit|quota/.test(lowerMessage);
+  return status === 408 || status === 409 || status === 429 || status >= 500 || isRateLimited;
 }
