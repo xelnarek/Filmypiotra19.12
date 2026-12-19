@@ -321,3 +321,66 @@ export function mapWhisperWordsToTextLayers(
 
   return layers;
 }
+
+/**
+ * Replaces the previous AI-generated subtitle pass while preserving hand-authored
+ * and imported text layers. Similar captions are deduplicated only when they overlap
+ * in time, so repeated phrases at different moments in the film remain intact.
+ */
+export function mergeGeneratedSubtitleLayers(
+  existing: TextLayer[],
+  generated: TextLayer[]
+): TextLayer[] {
+  const preserved = existing.filter((layer) => !layer.id.startsWith('ai_sub_'));
+  const normalizeText = (value: string): string =>
+    value
+      .normalize('NFC')
+      .toLocaleLowerCase('pl-PL')
+      .replace(/[^a-z0-9ąćęłńóśźż]+/gi, ' ')
+      .trim();
+
+  const overlapRatio = (a: TextLayer, b: TextLayer): number => {
+    const aStart = Number(a.timelineStart);
+    const bStart = Number(b.timelineStart);
+    const aEnd = aStart + Number(a.duration);
+    const bEnd = bStart + Number(b.duration);
+    const shorterDuration = Math.min(Number(a.duration), Number(b.duration));
+    if (
+      !Number.isFinite(aStart) ||
+      !Number.isFinite(bStart) ||
+      !Number.isFinite(aEnd) ||
+      !Number.isFinite(bEnd) ||
+      !Number.isFinite(shorterDuration) ||
+      shorterDuration <= 0
+    ) {
+      return 0;
+    }
+    const overlap = Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart));
+    return overlap / shorterDuration;
+  };
+
+  const accepted: TextLayer[] = [];
+  const sortedGenerated = [...generated].sort((a, b) => a.timelineStart - b.timelineStart);
+
+  for (const candidate of sortedGenerated) {
+    const candidateText = normalizeText(candidate.text || '');
+    if (!candidateText) continue;
+
+    // A manually created/imported cue has priority over a new AI cue in the same interval.
+    const manualConflict = preserved.some((layer) => overlapRatio(layer, candidate) >= 0.6);
+    if (manualConflict) continue;
+
+    // Ignore duplicate AI fragments caused by adjacent audio windows, but keep the
+    // same spoken phrase when it occurs again later in the film.
+    const duplicate = accepted.some(
+      (layer) =>
+        normalizeText(layer.text || '') === candidateText &&
+        overlapRatio(layer, candidate) >= 0.6
+    );
+    if (!duplicate) accepted.push(candidate);
+  }
+
+  return [...preserved, ...accepted].sort(
+    (a, b) => a.timelineStart - b.timelineStart || a.id.localeCompare(b.id)
+  );
+}

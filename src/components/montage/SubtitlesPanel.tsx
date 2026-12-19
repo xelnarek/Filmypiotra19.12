@@ -33,7 +33,7 @@ import {
   extractTimelineSpeechPcmWindows,
   transcribeProjectSubtitles
 } from '../../core/audioExtractor';
-import { mapWhisperWordsToTextLayers } from '../../core/localWhisper';
+import { mapWhisperWordsToTextLayers, mergeGeneratedSubtitleLayers } from '../../core/localWhisper';
 import {
   isLocalWhisperModelCached,
   runLocalWhisperInWorker
@@ -279,7 +279,7 @@ export function SubtitlesPanel({
           newStyle,
           { positionY: newPositionY, fontSize: newFontSize }
         );
-        onSaveTextLayers(generated);
+        onSaveTextLayers(mergeGeneratedSubtitleLayers(project.textLayers, generated));
         toast.showSuccess(`Wygenerowano ${generated.length} zsynchronizowanych napisów PL (Gemini).`);
         return;
       }
@@ -343,7 +343,7 @@ export function SubtitlesPanel({
         return;
       }
 
-      onSaveTextLayers(generated);
+      onSaveTextLayers(mergeGeneratedSubtitleLayers(project.textLayers, generated));
       const engineBadge = result.deviceUsed === 'webgpu' ? 'WebGPU' : 'CPU/WASM';
       toast.showSuccess(
         `Wygenerowano ${generated.length} napisów PL ze znacznikami słów (${engineBadge}).`
@@ -454,6 +454,10 @@ export function SubtitlesPanel({
             })}
           </div>
         </div>
+
+        <p className="text-[10px] leading-relaxed text-[#8E99AA]">
+          Transkrypcja obejmuje polską mowę z całej osi czasu filmu. AI nie tłumaczy wypowiedzi obcojęzycznych.
+        </p>
 
         <div className="flex gap-1.5">
           <button

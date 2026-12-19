@@ -6,9 +6,10 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    // GitHub Pages hosts this project under /didiidd/, not the domain root.
+    // This repository is published at https://xelnarek.github.io/Filmypiotra19.12/.
+    // GitHub Pages therefore needs the repository subpath as the production base.
     // Keep local development at / while producing correct production asset URLs.
-    base: process.env.GITHUB_ACTIONS === 'true' ? '/didiidd/' : '/',
+    base: process.env.GITHUB_ACTIONS === 'true' ? '/Filmypiotra19.12/' : '/',
     plugins: [
       react(),
       tailwindcss(),

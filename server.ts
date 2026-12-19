@@ -171,6 +171,7 @@ async function createServer() {
               type: 'text',
               text:
                 `Przepisz dokładnie słowo w słowo wyłącznie polską mowę z nagrania (długość ${maxDur.toFixed(2)} s). ` +
+                `Nie tłumacz wypowiedzi z innych języków; fragmenty niepolskie pomiń całkowicie i nie zapisuj ich fonetycznie. ` +
                 `Stosuj poprawną polską ortografię i wszystkie polskie znaki diakrytyczne (ą, ć, ę, ł, ń, ó, ś, ź, ż), ` +
                 `naturalną interpunkcję (kropki, przecinki, znaki zapytania, wykrzykniki) oraz czytelny zapis liczb i dat. ` +
                 `Pomiń opisy muzyki, szumy, odgłosy tła i nawiasy kwadratowe typu [muzyka]. Jeśli nie słychać ludzkiej mowy, zwróć pusty tekst.`
@@ -221,6 +222,7 @@ async function createServer() {
               'Zasady:\n' +
               '- Nigdy nie umieszczaj napisów w momentach ciszy lub muzyki przed/po mowie (trzymaj się realnego głosu w audio).\n' +
               '- Dziel wypowiedzi na naturalne, czytelne bloki po 1.2–4.2 s (max ok. 65 znaków na napis).\n' +
+              '- Nie tłumacz żadnych obcych wypowiedzi; fragmenty niepolskie pomiń całkowicie.\n' +
               '- Zachowaj dokładnie polskie słowa i znaki diakrytyczne (ą, ć, ę, ł, ń, ó, ś, ź, ż) bez zmyślania nowych zdań.',
             input: [
               {
@@ -253,7 +255,7 @@ async function createServer() {
             ai.interactions.create({
               model: 'gemini-4-hydrogen',
               system_instruction:
-                'Jesteś precyzyjnym edytorem polskich napisów filmowych. Podziel podaną transkrypcję na zwięzłe segmenty (1.2–4.2 s, max ~65 znaków) i rozmieść je dokładnie wewnątrz podanych przedziałów aktywnej mowy. Zachowaj dokładnie polskie słowa i znaki diakrytyczne.',
+                'Jesteś precyzyjnym edytorem polskich napisów filmowych. Podziel podaną transkrypcję na zwięzłe segmenty (1.2–4.2 s, max ~65 znaków) i rozmieść je dokładnie wewnątrz podanych przedziałów aktywnej mowy. Nie tłumacz i nie dodawaj wypowiedzi obcojęzycznych; zachowaj wyłącznie oryginalną polską mowę.',
               input: [
                 {
                   type: 'text',
