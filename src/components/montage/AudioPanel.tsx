@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Headphones,
   Loader2,
   Mic,
   Music,
@@ -578,6 +579,11 @@ export function AudioPanel({
         <h3 className="text-xs font-semibold text-[#F5F7FA]">
           Ścieżki na osi ({audioTracks.length})
         </h3>
+        {audioTracks.some((track) => track.solo && !track.muted && track.duration > 0) && (
+          <p className="rounded-lg border border-amber-400/25 bg-amber-400/[0.08] px-2.5 py-2 text-[10px] leading-relaxed text-amber-200">
+            SOLO aktywne — słychać tylko oznaczone ścieżki audio. Dźwięk z klipów wideo jest wyciszony.
+          </p>
+        )}
         {audioTracks.length === 0 ? (
           <p className="text-[11px] text-[#7B8696] py-3 text-center">
             Brak ścieżek muzycznych lub lektora.
@@ -610,6 +616,20 @@ export function AudioPanel({
                       <span className="text-xs font-medium text-white truncate">{track.name}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateAudioTrack(track.id, { solo: !track.solo })}
+                        aria-label={track.solo ? `Wyłącz solo: ${track.name}` : `Odsłuchuj tylko: ${track.name}`}
+                        aria-pressed={Boolean(track.solo)}
+                        title={track.solo ? 'Wyłącz odsłuch solo tej ścieżki' : 'Odsłuchuj tylko tę ścieżkę'}
+                        className={`w-8 h-8 flex items-center justify-center rounded-md cursor-pointer transition-colors ${
+                          track.solo
+                            ? 'bg-amber-400/20 text-amber-300'
+                            : 'text-[#A9B3C1] hover:text-white hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <Headphones className="w-3.5 h-3.5" />
+                      </button>
                       {!isVoice && !isSfx && (
                         <button
                           type="button"

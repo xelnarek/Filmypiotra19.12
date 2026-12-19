@@ -57,6 +57,7 @@ interface MontagePreviewStageProps {
   isFullscreen: boolean;
   volume: number;
   isMuted: boolean;
+  muteSourceAudio?: boolean;
   hasClips: boolean;
   onTogglePlay: () => void;
   onStop: () => void;
@@ -115,6 +116,7 @@ export function MontagePreviewStage({
   isFullscreen,
   volume,
   isMuted,
+  muteSourceAudio = false,
   hasClips,
   onTogglePlay,
   onStop,
@@ -177,7 +179,9 @@ export function MontagePreviewStage({
         0,
         Math.min(Math.max(0, (clip.duration || 1) - 0.02), (ov.sourceStart || 0) + elapsed)
       );
-      vidEl.volume = isMuted || ov.muted ? 0 : Math.min(1, volume * (ov.volume ?? 0.75));
+      vidEl.volume = isMuted || muteSourceAudio || ov.muted
+        ? 0
+        : Math.min(1, volume * (ov.volume ?? 0.75));
       if (Math.abs(vidEl.currentTime - targetTime) > (isPlaying ? 0.35 : 0.08)) {
         try {
           vidEl.currentTime = targetTime;
@@ -189,7 +193,7 @@ export function MontagePreviewStage({
         vidEl.pause();
       }
     });
-  }, [activeOverlays, clipMap, currentTime, isPlaying, isMuted, volume]);
+  }, [activeOverlays, clipMap, currentTime, isPlaying, isMuted, muteSourceAudio, volume]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -411,7 +415,7 @@ export function MontagePreviewStage({
                 playsInline
                 preload="metadata"
                 poster={activeClip?.thumbnailUrl || undefined}
-                muted={isMuted || Boolean(activeItem?.muted)}
+                muted={isMuted || muteSourceAudio || Boolean(activeItem?.muted)}
                 className={`relative z-10 w-full h-full ${fitClass} pointer-events-none`}
                 style={{
                   filter: combinedFilterCss,

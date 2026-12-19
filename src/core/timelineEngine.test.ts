@@ -21,6 +21,7 @@ import {
   findMissingProjectAssets,
   getAudioTrackDuckFactor,
   getAudioTrackFadeGain,
+  getSoloAudioTrackIds,
   getResolutionDimensions,
   getSubtitleStylePalette,
   migrateProjectToLatest,
@@ -1540,3 +1541,22 @@ test('V2 overlayItems participate in media usage sync, removal pruning, sequence
 
 
 
+
+
+test('solo audio selection isolates active solo tracks and ignores muted or empty solo tracks', () => {
+  const tracks = [
+    { id: 'music-main', solo: false, muted: false, duration: 120 },
+    { id: 'voice-main', solo: true, muted: false, duration: 15 },
+    { id: 'sfx-muted', solo: true, muted: true, duration: 2 },
+    { id: 'empty-solo', solo: true, muted: false, duration: 0 }
+  ];
+
+  assert.deepEqual(Array.from(getSoloAudioTrackIds(tracks)), ['voice-main']);
+  assert.deepEqual(
+    Array.from(getSoloAudioTrackIds([
+      { id: 'muted-solo', solo: true, muted: true, duration: 10 },
+      { id: 'normal-music', solo: false, muted: false, duration: 10 }
+    ])),
+    []
+  );
+});

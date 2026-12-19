@@ -5,6 +5,7 @@ import {
   computeKaraokeWordIndexForLayer,
   computeTransitionVisual,
   getAudioTrackDuckFactor,
+  getSoloAudioTrackIds,
   getResolutionDimensions,
   getSubtitleStylePalette,
   getTotalTimelineDuration,
@@ -439,17 +440,28 @@ export async function renderProjectToVideo(
     throw new Error('Eksport został anulowany.');
   }
 
-  const activeVideoItemsWithAudio = sortedItems.filter((item) => {
-    if (item.muted) return false;
-    const clip = clipMap.get(item.clipId);
-    return Boolean(clip && clip.type === 'video' && clip.hasAudio && clip.objectUrl);
-  });
-  const activeOverlayVideosWithAudio = videoOverlays.filter((ov) => {
-    if (ov.muted) return false;
-    const clip = ov.clipId ? clipMap.get(ov.clipId) : undefined;
-    return Boolean(clip && clip.type === 'video' && clip.hasAudio && clip.objectUrl);
-  });
-  const activeAudioTracks = resolvedAudioTracks.filter((track) => !track.muted && track.duration > 0);
+  const soloAudioTrackIds = getSoloAudioTrackIds(resolvedAudioTracks);
+  const hasSoloAudioTracks = soloAudioTrackIds.size > 0;
+  const activeVideoItemsWithAudio = hasSoloAudioTracks
+    ? []
+    : sortedItems.filter((item) => {
+        if (item.muted) return false;
+        const clip = clipMap.get(item.clipId);
+        return Boolean(clip && clip.type === 'video' && clip.hasAudio && clip.objectUrl);
+      });
+  const activeOverlayVideosWithAudio = hasSoloAudioTracks
+    ? []
+    : videoOverlays.filter((ov) => {
+        if (ov.muted) return false;
+        const clip = ov.clipId ? clipMap.get(ov.clipId) : undefined;
+        return Boolean(clip && clip.type === 'video' && clip.hasAudio && clip.objectUrl);
+      });
+  const activeAudioTracks = resolvedAudioTracks.filter(
+    (track) =>
+      !track.muted &&
+      track.duration > 0 &&
+      (!hasSoloAudioTracks || soloAudioTrackIds.has(track.id))
+  );
   const audioDecodeFailures: string[] = [];
   const shouldMixAudio =
     activeVideoItemsWithAudio.length > 0 ||
