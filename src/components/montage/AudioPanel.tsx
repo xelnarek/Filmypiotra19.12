@@ -579,6 +579,11 @@ export function AudioPanel({
         <h3 className="text-xs font-semibold text-[#F5F7FA]">
           Ścieżki na osi ({audioTracks.length})
         </h3>
+        {audioTracks.some((track) => track.solo && !track.muted && track.duration > 0) && (
+          <p className="rounded-lg border border-amber-400/25 bg-amber-400/[0.08] px-2.5 py-2 text-[10px] leading-relaxed text-amber-200">
+            SOLO aktywne — słychać tylko oznaczone ścieżki audio. Dźwięk z klipów wideo jest wyciszony.
+          </p>
+        )}
         {audioTracks.length === 0 ? (
           <p className="text-[11px] text-[#7B8696] py-3 text-center">
             Brak ścieżek muzycznych lub lektora.
