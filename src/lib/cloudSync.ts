@@ -44,6 +44,20 @@ import {
 
 const projectSyncQueues = new Map<string, Promise<void>>();
 
+function enqueueProjectCloudOperation(
+  uid: string,
+  projectId: string,
+  operation: () => Promise<void>
+): Promise<void> {
+  const queueKey = `${uid}/${projectId}`;
+  const previous = projectSyncQueues.get(queueKey) || Promise.resolve();
+  const next = previous.catch(() => undefined).then(operation);
+  projectSyncQueues.set(queueKey, next);
+  return next.finally(() => {
+    if (projectSyncQueues.get(queueKey) === next) projectSyncQueues.delete(queueKey);
+  });
+}
+
 function safeId(raw: string, fallbackPrefix: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
   return cleaned || `${fallbackPrefix}_${Date.now()}`;
@@ -309,16 +323,9 @@ export function syncProjectToCloud(project: ProjectState): Promise<void> {
 
   const uid = user.uid;
   const projectId = safeId(project.id, 'proj');
-  const queueKey = `${uid}/${projectId}`;
-  const previous = projectSyncQueues.get(queueKey) || Promise.resolve();
-  const next = previous
-    .catch(() => undefined)
-    .then(() => performProjectSyncToCloud(project, uid));
-
-  projectSyncQueues.set(queueKey, next);
-  return next.finally(() => {
-    if (projectSyncQueues.get(queueKey) === next) projectSyncQueues.delete(queueKey);
-  });
+  return enqueueProjectCloudOperation(uid, projectId, () =>
+    performProjectSyncToCloud(project, uid)
+  );
 }
 
 export async function listCloudProjects(): Promise<CloudProjectSummary[]> {
@@ -480,11 +487,7 @@ async function deleteOwnedSubcollectionDocuments(
   }
 }
 
-export async function deleteCloudProject(projectId: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
-  const uid = user.uid;
-  const safeProjId = safeId(projectId, 'proj');
+async function performCloudProjectDelete(uid: string, safeProjId: string): Promise<void> {
   const projectPath = `users/${uid}/projects/${safeProjId}`;
   try {
     // Deleting a Firestore parent document does not delete its subcollections.
@@ -496,6 +499,16 @@ export async function deleteCloudProject(projectId: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, projectPath);
   }
+}
+
+export function deleteCloudProject(projectId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return Promise.resolve();
+  const uid = user.uid;
+  const safeProjId = safeId(projectId, 'proj');
+  return enqueueProjectCloudOperation(uid, safeProjId, () =>
+    performCloudProjectDelete(uid, safeProjId)
+  );
 }
 
 export async function saveCloudExportRecord(
