@@ -124,7 +124,9 @@ service cloud.firestore {
 
       match /sequences/{sequenceId} {
         allow get: if isOwner(userId) && isValidId(projectId) && isValidId(sequenceId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        // The parent path is already scoped to users/{request.auth.uid}.
+        // Allow owner-scoped listing of legacy documents which predate ownerId.
+        allow list: if isOwner(userId) && isValidId(projectId);
 
         allow create: if isVerified()
           && isOwner(userId)
@@ -153,7 +155,9 @@ service cloud.firestore {
 
       match /mediaMeta/{clipId} {
         allow get: if isOwner(userId) && isValidId(projectId) && isValidId(clipId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        // The parent path is already scoped to users/{request.auth.uid}.
+        // This allows the client to find and clean legacy ownerless media metadata.
+        allow list: if isOwner(userId) && isValidId(projectId);
 
         allow create: if isVerified()
           && isOwner(userId)
@@ -180,7 +184,8 @@ service cloud.firestore {
 
       match /exports/{exportId} {
         allow get: if isOwner(userId) && isValidId(projectId) && isValidId(exportId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        // The parent path is already scoped to users/{request.auth.uid}.
+        allow list: if isOwner(userId) && isValidId(projectId);
 
         allow create: if isVerified()
           && isOwner(userId)
