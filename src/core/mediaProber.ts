@@ -11,6 +11,23 @@ export interface ProbedMediaMeta {
   thumbnailUrl: string;
 }
 
+export interface VideoAudioTrackHints {
+  mozHasAudio?: boolean;
+  audioTracks?: { length: number };
+}
+
+/**
+ * Metadata-only audio detection must not treat a zero decoded-byte counter as
+ * proof that a video is silent: Chrome commonly reports zero before playback.
+ * When the browser exposes no reliable track metadata, default to true and let
+ * export decode the actual source rather than silently dropping its audio.
+ */
+export function detectVideoHasAudio(hints: VideoAudioTrackHints): boolean {
+  if (typeof hints.mozHasAudio === 'boolean') return hints.mozHasAudio;
+  if (typeof hints.audioTracks?.length === 'number') return hints.audioTracks.length > 0;
+  return true;
+}
+
 function classifyDimensions(width: number, height: number): {
   aspectRatio: AspectRatioMode;
   orientation: 'landscape' | 'portrait' | 'square';
@@ -143,19 +160,8 @@ export async function probeVideoMetadata(file: File, objectUrl: string): Promise
       }
 
       const { aspectRatio, orientation } = classifyDimensions(width, height);
-      const anyVideo = video as HTMLVideoElement & {
-        mozHasAudio?: boolean;
-        webkitAudioDecodedByteCount?: number;
-        audioTracks?: { length: number };
-      };
-      const hasAudio =
-        typeof anyVideo.mozHasAudio === 'boolean'
-          ? anyVideo.mozHasAudio
-          : typeof anyVideo.audioTracks?.length === 'number'
-            ? anyVideo.audioTracks.length > 0
-            : typeof anyVideo.webkitAudioDecodedByteCount === 'number'
-              ? anyVideo.webkitAudioDecodedByteCount > 0
-              : true;
+      const anyVideo = video as HTMLVideoElement & VideoAudioTrackHints;
+      const hasAudio = detectVideoHasAudio(anyVideo);
 
       let thumbSettled = false;
       const finishNow = (thumbnailUrl: string) => {
