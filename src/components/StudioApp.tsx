@@ -379,6 +379,11 @@ export function StudioApp() {
       if (incomingFiles.length === 0) return;
 
       const existingIdentities = project.mediaLibrary
+        .filter(
+          (clip) =>
+            Boolean(clip.objectUrl) &&
+            (!clip.objectUrl.startsWith('blob:') || urlRegistry.isAlive(clip.objectUrl))
+        )
         .map((clip) => getMediaClipImportIdentity(clip))
         .filter(Boolean);
       const { uniqueFiles: list, duplicateFiles } = filterDuplicateImportFiles(
@@ -620,8 +625,11 @@ export function StudioApp() {
       const newOverlays: OverlayItem[] = [];
       const clipByIdentity = new Map<string, MediaClip>();
       for (const clip of project.mediaLibrary) {
-        const identity = getMediaClipImportIdentity(clip);
-        if (identity && (clip.file || clip.objectUrl)) clipByIdentity.set(identity, clip);
+        const hasUsableSource =
+          Boolean(clip.objectUrl) &&
+          (!clip.objectUrl.startsWith('blob:') || urlRegistry.isAlive(clip.objectUrl));
+        const identity = hasUsableSource ? getMediaClipImportIdentity(clip) : '';
+        if (identity) clipByIdentity.set(identity, clip);
       }
       let reusedAssetCount = 0;
       let cursor = Math.max(0, startTimeSec);
