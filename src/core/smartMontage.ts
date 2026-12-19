@@ -1010,7 +1010,8 @@ export function generateLocalSmartMontagePlan(
     : 0;
   if (options.targetDurationSec && options.targetDurationSec > 0) {
     const availableForClips = Math.max(0.8, options.targetDurationSec - cardTime);
-    const practicalMaxClipCount = Math.max(1, Math.floor(availableForClips / 0.85));
+    // Keep a small runtime margin so proportional scaling never creates sub-0.8s flashes.
+    const practicalMaxClipCount = Math.max(1, Math.floor(availableForClips / 0.9));
     if (orderedClips.length > practicalMaxClipCount) {
       orderedClips = orderedClips.slice(0, practicalMaxClipCount);
     }
