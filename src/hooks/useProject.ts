@@ -148,7 +148,7 @@ export function useProject() {
     []
   );
 
- on first mount & restore media blobs
+  // Load saved IndexedDB draft on first mount and restore its source media.
   useEffect(() => {
     let active = true;
     studioStorage.loadProjectDraft().then(async (saved) => {
