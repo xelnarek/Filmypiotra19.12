@@ -32,6 +32,7 @@ export interface RenderExportResult {
   durationSec: number;
   width: number;
   height: number;
+  warnings: string[];
 }
 
 /** Returns the frame interval used by the real-time canvas renderer. */
@@ -463,6 +464,7 @@ export async function renderProjectToVideo(
       (!hasSoloAudioTracks || soloAudioTrackIds.has(track.id))
   );
   const audioDecodeFailures: string[] = [];
+  const audioDecodeWarnings: string[] = [];
   const shouldMixAudio =
     activeVideoItemsWithAudio.length > 0 ||
     activeOverlayVideosWithAudio.length > 0 ||
@@ -540,14 +542,18 @@ export async function renderProjectToVideo(
         const clip = clipMap.get(item.clipId);
         if (clip?.objectUrl) {
           const buffer = await decodeUrl(clip.objectUrl);
-          if (!buffer) audioDecodeFailures.push(`dźwięk wideo: ${clip.name}`);
+          if (!buffer) audioDecodeWarnings.push(
+            `Wbudowany dźwięk filmu „${clip.name}” nie został zdekodowany. Jeśli plik zawiera dźwięk, jego kodek może być nieobsługiwany; w przeciwnym razie film jest po prostu niemy.`
+          );
         }
       }
       for (const ov of activeOverlayVideosWithAudio) {
         const clip = ov.clipId ? clipMap.get(ov.clipId) : undefined;
         if (clip?.objectUrl) {
           const buffer = await decodeUrl(clip.objectUrl);
-          if (!buffer) audioDecodeFailures.push(`nakładka wideo: ${clip.name}`);
+          if (!buffer) audioDecodeWarnings.push(
+            `Dźwięk nakładki „${clip.name}” nie został zdekodowany. Jeśli plik zawiera dźwięk, jego kodek może być nieobsługiwany.`
+          );
         }
       }
       for (const track of activeAudioTracks) {
@@ -1311,7 +1317,8 @@ export async function renderProjectToVideo(
       fileExtension: actualFileExtension,
       durationSec: totalDuration,
       width,
-      height
+      height,
+      warnings: Array.from(new Set(audioDecodeWarnings))
     };
   } finally {
     if (recorder.state === 'recording') {
