@@ -1351,7 +1351,6 @@ export interface RenderThumbnailOptions {
 
 export interface RenderThumbnailResult {
   blob: Blob;
-  dataUrl: string;
   width: number;
   height: number;
 }
@@ -1655,13 +1654,13 @@ export async function renderProjectThumbnailToBlob(
     );
   });
 
-  const dataUrl = canvas.toDataURL(mimeType, quality);
+  // Keep a single encoded representation. Callers create a short-lived object
+  // URL for the preview instead of holding a second base64 copy in memory.
   canvas.width = 0;
   canvas.height = 0;
 
   return {
     blob,
-    dataUrl,
     width,
     height
   };
