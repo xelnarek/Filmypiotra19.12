@@ -150,6 +150,20 @@ export function getAudioTrackFadeGain(track: AudioTrackItem, elapsedSeconds: num
   return Math.max(0, Math.min(1, Math.min(fadeInGain, fadeOutGain)));
 }
 
+/**
+ * Returns active soloed audio-track IDs. A muted or zero-length solo track must
+ * not silence the rest of the mix.
+ */
+export function getSoloAudioTrackIds(
+  tracks: readonly Pick<AudioTrackItem, 'id' | 'solo' | 'muted' | 'duration'>[]
+): Set<string> {
+  return new Set(
+    tracks
+      .filter((track) => track.solo === true && !track.muted && track.duration > 0)
+      .map((track) => track.id)
+  );
+}
+
 /** Shared voiceover ducking factor used by both live timeline preview and final audio export. */
 export function getAudioTrackDuckFactor(
   track: Pick<AudioTrackItem, 'trackType' | 'duckingDisabled'>,
