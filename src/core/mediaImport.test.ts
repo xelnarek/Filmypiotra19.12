@@ -82,7 +82,7 @@ test('MIME inference keeps duplicate identity stable when the browser omits File
   const fromStoredClip = getMediaClipImportIdentity({
     name: 'camera-recording.mkv',
     size: 2_000_000,
-    lastModified: 555_000,
+    fileLastModified: 555_000,
     mimeType: inferred
   });
 
