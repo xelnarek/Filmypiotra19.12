@@ -15,7 +15,8 @@ import { useProject } from '../hooks/useProject';
 import { probeAudioDuration, probeImageMetadata, probeVideoMetadata } from '../core/mediaProber';
 import {
   filterDuplicateImportFiles,
-  getMediaClipImportIdentity
+  getMediaClipImportIdentity,
+  getMediaImportMimeType
 } from '../core/mediaImport';
 import {
   studioStorage,
@@ -437,7 +438,7 @@ export function StudioApp() {
                 id,
                 name: file.name,
                 type: 'audio',
-                mimeType: file.type || 'audio/webm',
+                mimeType: getMediaImportMimeType(file.name, file.type),
                 duration,
                 width: 0,
                 height: 0,
@@ -479,7 +480,7 @@ export function StudioApp() {
                 id,
                 name: file.name,
                 type: 'image',
-                mimeType: file.type || 'image/jpeg',
+                mimeType: getMediaImportMimeType(file.name, file.type),
                 duration: meta.duration,
                 width: meta.width,
                 height: meta.height,
@@ -526,7 +527,7 @@ export function StudioApp() {
                 id,
                 name: file.name,
                 type: 'video',
-                mimeType: file.type || 'video/mp4',
+                mimeType: getMediaImportMimeType(file.name, file.type),
                 duration: meta.duration,
                 width: meta.width,
                 height: meta.height,
@@ -630,6 +631,7 @@ export function StudioApp() {
           const file = list[i];
           let objectUrl: string | undefined;
           let savedMediaId: string | undefined;
+          let createdObjectUrl = false;
 
           try {
             const isImage =
@@ -679,6 +681,7 @@ export function StudioApp() {
             } else {
               const id = `clip_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`;
               objectUrl = urlRegistry.create(file);
+              createdObjectUrl = true;
               savedMediaId = id;
               await studioStorage.saveMediaBlob(id, file);
 
@@ -690,7 +693,7 @@ export function StudioApp() {
                 id,
                 name: file.name,
                 type: isImage ? 'image' : 'video',
-                mimeType: file.type || (isImage ? 'image/png' : 'video/mp4'),
+                mimeType: getMediaImportMimeType(file.name, file.type),
                 duration: meta.duration,
                 width: meta.width,
                 height: meta.height,
@@ -734,7 +737,7 @@ export function StudioApp() {
             });
             cursor += overlayDur;
           } catch (reason) {
-            if (objectUrl && !newClips.some((clip) => clip.objectUrl === objectUrl)) {
+            if (createdObjectUrl && objectUrl && !newClips.some((clip) => clip.objectUrl === objectUrl)) {
               urlRegistry.release(objectUrl);
             }
             if (savedMediaId) void studioStorage.deleteMediaBlob(savedMediaId);
