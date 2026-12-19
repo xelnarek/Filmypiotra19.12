@@ -8,6 +8,11 @@ import {
 import { studioStorage, urlRegistry } from './storage';
 import { probeVideoMetadata } from './mediaProber';
 import { getOrCreateSfxWavUrl } from './sfxLibrary';
+import {
+  createResumableChunkRange,
+  isRetryableDriveUploadStatus,
+  parseResumableRange
+} from './resumableUpload';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
@@ -104,10 +109,13 @@ async function fetchDriveWithRetry(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const response = await fetch(url, init);
-      if (
-        (response.status === 429 || response.status >= 500) &&
-        attempt < maxAttempts
-      ) {
+      let shouldRetry = response.status === 429 || response.status >= 500;
+      if (response.status === 403) {
+        const body = await response.clone().text().catch(() => '');
+        const message = extractGoogleErrorMessage(body).toLowerCase();
+        shouldRetry = /ratelimit|rate.?limit|user.?rate.?limit|quota/.test(message);
+      }
+      if (shouldRetry && attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt - 1)));
         continue;
       }
@@ -310,40 +318,14 @@ async function uploadDriveFile(
     const sessionUrl = existingFile
       ? `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(existingFile.id)}?uploadType=resumable&fields=${fields}`
       : `${DRIVE_UPLOAD_API}/files?uploadType=resumable&fields=${fields}`;
-    const sessionResponse = await fetch(sessionUrl, {
+    return uploadBlobWithSessionRecovery({
+      sessionUrl,
       method: existingFile ? 'PATCH' : 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json; charset=UTF-8',
-        'X-Upload-Content-Type': mimeType,
-        'X-Upload-Content-Length': String(blob.size)
-      },
-      body: JSON.stringify(metadata)
+      accessToken,
+      mimeType,
+      blob,
+      metadata
     });
-    if (!sessionResponse.ok) {
-      const body = await sessionResponse.text().catch(() => '');
-      throw new DriveApiError(
-        sessionResponse.status,
-        googleErrorMessage(sessionResponse.status, extractGoogleErrorMessage(body))
-      );
-    }
-    const uploadUrl = sessionResponse.headers.get('Location');
-    if (!uploadUrl) throw new Error('Google Drive nie zwrócił adresu sesji przesyłania pliku.');
-
-    // The resumable session URI is the upload capability returned by Drive.
-    // The access token is required when creating the session, not on this data PUT.
-    const uploadResponse = await fetch(uploadUrl, {
-      method: 'PUT',
-      body: blob
-    });
-    if (!uploadResponse.ok) {
-      const body = await uploadResponse.text().catch(() => '');
-      throw new DriveApiError(
-        uploadResponse.status,
-        googleErrorMessage(uploadResponse.status, extractGoogleErrorMessage(body))
-      );
-    }
-    return (await uploadResponse.json()) as DriveFile;
   }
 
   const form = new FormData();
@@ -354,7 +336,7 @@ async function uploadDriveFile(
     ? `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(existingFile.id)}?uploadType=multipart&fields=${fields}`
     : `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=${fields}`;
 
-  const response = await fetch(endpoint, {
+  const response = await fetchDriveWithRetry(endpoint, {
     method: existingFile ? 'PATCH' : 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
     body: form
@@ -1010,44 +992,278 @@ export async function findExportedVideoInDrive(
   return existing ? { id: existing.id, name: existing.name, webViewLink: existing.webViewLink } : null;
 }
 
+interface ResumablePutResult {
+  status: number;
+  range: string | null;
+  location: string | null;
+  responseText: string;
+}
+
+function putResumableChunk(
+  uploadUrl: string,
+  chunk: Blob,
+  mimeType: string,
+  contentRange: string,
+  onProgress?: (loadedBytes: number) => void,
+  baseOffset = 0
+): Promise<ResumablePutResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl);
+    xhr.timeout = 120_000;
+    xhr.setRequestHeader('Content-Type', mimeType || 'application/octet-stream');
+    xhr.setRequestHeader('Content-Range', contentRange);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress?.(baseOffset + Math.min(chunk.size, event.loaded));
+      }
+    };
+    xhr.onload = () => resolve({
+      status: xhr.status,
+      range: xhr.getResponseHeader('Range'),
+      location: xhr.getResponseHeader('Location'),
+      responseText: xhr.responseText || ''
+    });
+    xhr.onerror = () => reject(new Error('Błąd sieci podczas przesyłania fragmentu na Dysk Google.'));
+    xhr.ontimeout = () => reject(new Error('Przekroczono czas wysyłania fragmentu na Dysk Google.'));
+    xhr.send(chunk);
+  });
+}
+
+async function queryResumableUploadState(
+  uploadUrl: string,
+  totalBytes: number,
+  mimeType: string
+): Promise<{ nextOffset: number; completedFile?: DriveFile; location?: string }> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Range': `bytes */${totalBytes}`,
+          'Content-Type': mimeType || 'application/octet-stream'
+        },
+        body: new Blob([])
+      });
+
+      if (response.status === 308) {
+        return {
+          nextOffset: parseResumableRange(response.headers.get('Range'), totalBytes),
+          location: response.headers.get('Location') || undefined
+        };
+      }
+      if (response.status >= 200 && response.status < 300) {
+        const body = await response.text();
+        try {
+          return {
+            nextOffset: totalBytes,
+            completedFile: JSON.parse(body) as DriveFile,
+            location: response.headers.get('Location') || undefined
+          };
+        } catch {
+          throw new Error('Google Drive zakończyło przesyłanie, ale zwróciło nieprawidłowe metadane pliku.');
+        }
+      }
+
+      const body = await response.text().catch(() => '');
+      const googleMessage = extractGoogleErrorMessage(body);
+      if (isRetryableDriveUploadStatus(response.status, googleMessage) && attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * Math.pow(2, attempt - 1)));
+        continue;
+      }
+      throw new DriveApiError(
+        response.status,
+        googleErrorMessage(response.status, googleMessage)
+      );
+    } catch (error) {
+      lastError = error;
+      if (
+        error instanceof DriveApiError &&
+        !isRetryableDriveUploadStatus(error.status)
+      ) {
+        throw error;
+      }
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * Math.pow(2, attempt - 1)));
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Nie udało się sprawdzić stanu sesji przesyłania na Dysk Google.');
+}
+
+async function createDriveResumableSession(options: {
+  sessionUrl: string;
+  method: 'POST' | 'PATCH';
+  accessToken: string;
+  mimeType: string;
+  blob: Blob;
+  metadata: Record<string, unknown>;
+}): Promise<string> {
+  const response = await fetchDriveWithRetry(options.sessionUrl, {
+    method: options.method,
+    headers: {
+      Authorization: `Bearer ${options.accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': options.mimeType,
+      'X-Upload-Content-Length': String(options.blob.size)
+    },
+    body: JSON.stringify(options.metadata)
+  });
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw new DriveApiError(
+      response.status,
+      googleErrorMessage(response.status, extractGoogleErrorMessage(body))
+    );
+  }
+
+  const uploadUrl = response.headers.get('Location');
+  if (!uploadUrl) {
+    throw new Error('Google Drive nie zwrócił adresu sesji przesyłania pliku.');
+  }
+  return uploadUrl;
+}
+
+async function uploadBlobWithSessionRecovery(options: {
+  sessionUrl: string;
+  method: 'POST' | 'PATCH';
+  accessToken: string;
+  mimeType: string;
+  blob: Blob;
+  metadata: Record<string, unknown>;
+  onProgress?: (pct: number) => void;
+}): Promise<DriveFile> {
+  const createSession = () =>
+    createDriveResumableSession({
+      sessionUrl: options.sessionUrl,
+      method: options.method,
+      accessToken: options.accessToken,
+      mimeType: options.mimeType,
+      blob: options.blob,
+      metadata: options.metadata
+    });
+
+  let uploadUrl = await createSession();
+  try {
+    return await uploadBlobToResumableUri(uploadUrl, options.blob, options.mimeType, options.onProgress);
+  } catch (error) {
+    // Drive resumable sessions expire after inactivity. A 404/410 means the
+    // session itself is gone; create a fresh session and retry the whole Blob once.
+    if (!(error instanceof DriveApiError) || (error.status !== 404 && error.status !== 410)) {
+      throw error;
+    }
+    uploadUrl = await createSession();
+    return uploadBlobToResumableUri(uploadUrl, options.blob, options.mimeType, options.onProgress);
+  }
+}
+
+/**
+ * Uploads large files in 8 MiB chunks. When the connection drops, asks Drive
+ * which byte range it has committed and resumes from that exact offset instead
+ * of restarting the whole file.
+ */
 function uploadBlobToResumableUri(
   uploadUrl: string,
   blob: Blob,
   mimeType: string,
   onProgress?: (pct: number) => void
 ): Promise<DriveFile> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', uploadUrl);
-    if (mimeType) {
-      xhr.setRequestHeader('Content-Type', mimeType);
+  return (async () => {
+    if (blob.size <= 0) throw new Error('Nie można wysłać pustego pliku na Dysk Google.');
+
+    let currentUploadUrl = uploadUrl;
+    let nextOffset = 0;
+    let retryCount = 0;
+    const maxRetries = 4;
+    const reportProgress = (bytes: number) => {
+      onProgress?.(Math.min(99, Math.max(0, Math.round((bytes / blob.size) * 100))));
+    };
+
+    while (nextOffset < blob.size) {
+      const range = createResumableChunkRange(nextOffset, blob.size);
+      if (!range) throw new Error('Nieprawidłowy zakres fragmentu podczas wysyłania na Dysk Google.');
+
+      try {
+        const result = await putResumableChunk(
+          currentUploadUrl,
+          blob.slice(range.start, range.endExclusive, mimeType),
+          mimeType,
+          range.contentRange,
+          reportProgress,
+          range.start
+        );
+
+        if (result.location) currentUploadUrl = result.location;
+
+        if (result.status >= 200 && result.status < 300) {
+          try {
+            onProgress?.(100);
+            return JSON.parse(result.responseText) as DriveFile;
+          } catch {
+            throw new Error('Google Drive zwróciło nieprawidłowe metadane po przesłaniu pliku.');
+          }
+        }
+
+        if (result.status === 308) {
+          const acknowledgedOffset = parseResumableRange(result.range, blob.size);
+          if (acknowledgedOffset > nextOffset) {
+            nextOffset = acknowledgedOffset;
+            retryCount = 0;
+            reportProgress(nextOffset);
+            continue;
+          }
+        } else if (!isRetryableDriveUploadStatus(
+          result.status,
+          extractGoogleErrorMessage(result.responseText)
+        )) {
+          throw new DriveApiError(
+            result.status,
+            googleErrorMessage(result.status, extractGoogleErrorMessage(result.responseText))
+          );
+        }
+
+        // A 308 without a useful Range header, or a transient HTTP status,
+        // requires a status query before any bytes are resent.
+      } catch (error) {
+        if (
+          error instanceof DriveApiError &&
+          !isRetryableDriveUploadStatus(error.status, error.message)
+        ) {
+          throw error;
+        }
+      }
+
+      if (retryCount >= maxRetries) {
+        throw new Error('Nie udało się wznowić przesyłania pliku na Dysk Google po kilku próbach.');
+      }
+      const previousOffset = nextOffset;
+      await new Promise((resolve) => setTimeout(resolve, 500 * Math.pow(2, retryCount)));
+      const state = await queryResumableUploadState(currentUploadUrl, blob.size, mimeType);
+      if (state.location) currentUploadUrl = state.location;
+      if (state.completedFile) {
+        onProgress?.(100);
+        return state.completedFile;
+      }
+      nextOffset = Math.max(nextOffset, state.nextOffset);
+      reportProgress(nextOffset);
+      retryCount = nextOffset > previousOffset ? 0 : retryCount + 1;
     }
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress?.(Math.min(99, Math.round((event.loaded / event.total) * 100)));
-      }
-    };
-
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          onProgress?.(100);
-          resolve(JSON.parse(xhr.responseText) as DriveFile);
-        } catch {
-          reject(new Error('Google Drive zwróciło nieprawidłową odpowiedź po przesłaniu wideo.'));
-        }
-        return;
-      }
-      reject(new DriveApiError(xhr.status, googleErrorMessage(xhr.status, xhr.responseText || '')));
-    };
-
-    xhr.onerror = () => {
-      reject(new Error('Błąd sieci podczas przesyłania pliku wideo na Dysk Google.'));
-    };
-
-    xhr.send(blob);
-  });
+    // The final chunk should normally return the completed file (200/201).
+    // If Drive only acknowledged the final byte range with 308, confirm completion.
+    const finalState = await queryResumableUploadState(currentUploadUrl, blob.size, mimeType);
+    if (finalState.completedFile) {
+      onProgress?.(100);
+      return finalState.completedFile;
+    }
+    throw new Error('Dysk Google potwierdził odebranie danych, ale nie zakończył sesji pliku.');
+  })();
 }
 
 export async function uploadExportedVideoToDrive(options: {
@@ -1080,34 +1296,15 @@ export async function uploadExportedVideoToDrive(options: {
     ? `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(existingFileId)}?uploadType=resumable&fields=${fields}`
     : `${DRIVE_UPLOAD_API}/files?uploadType=resumable&fields=${fields}`;
 
-  const sessionResponse = await fetch(sessionUrl, {
+  const uploaded = await uploadBlobWithSessionRecovery({
+    sessionUrl,
     method: existingFileId ? 'PATCH' : 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json; charset=UTF-8',
-      'X-Upload-Content-Type': safeMime,
-      'X-Upload-Content-Length': String(blob.size)
-    },
-    body: JSON.stringify(metadata)
+    accessToken,
+    mimeType: safeMime,
+    blob,
+    metadata,
+    onProgress
   });
-
-  if (!sessionResponse.ok) {
-    const body = await sessionResponse.text().catch(() => '');
-    let message = body;
-    try {
-      message = JSON.parse(body)?.error?.message || body;
-    } catch {
-      // Keep raw text.
-    }
-    throw new DriveApiError(sessionResponse.status, googleErrorMessage(sessionResponse.status, message));
-  }
-
-  const uploadUrl = sessionResponse.headers.get('Location');
-  if (!uploadUrl) {
-    throw new Error('Google Drive nie zwróciło adresu sesji przesyłania wideo.');
-  }
-
-  const uploaded = await uploadBlobToResumableUri(uploadUrl, blob, safeMime, onProgress);
 
   return {
     fileId: uploaded.id,
