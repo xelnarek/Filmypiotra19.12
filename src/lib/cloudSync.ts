@@ -192,14 +192,14 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
         query(
           collection(db, 'users', uid, 'projects', projectId, 'sequences'),
           where('ownerId', '==', uid),
-          limit(100)
+          limit(50)
         )
       ),
       getDocs(
         query(
           collection(db, 'users', uid, 'projects', projectId, 'mediaMeta'),
           where('ownerId', '==', uid),
-          limit(500)
+          limit(250)
         )
       )
     ]);
