@@ -142,6 +142,137 @@ function hasExternalMediaAssets(project: ProjectState): boolean {
   return hasLibraryAssets || hasTimelineAudio;
 }
 
+/**
+ * Returns every IndexedDB media-blob key referenced by one or more persisted
+ * project manifests. A project copy can share the same source assets, so a blob
+ * must not be deleted merely because it disappeared from the active undo history.
+ */
+export function collectReferencedMediaBlobIds(records: unknown[]): Set<string> {
+  const ids = new Set<string>();
+
+  const collectTracks = (tracks: unknown) => {
+    if (!Array.isArray(tracks)) return;
+    for (const rawTrack of tracks) {
+      if (!rawTrack || typeof rawTrack !== 'object') continue;
+      const track = rawTrack as { id?: unknown; mediaClipId?: unknown; sfxId?: unknown };
+      if (typeof track.sfxId === 'string' && track.sfxId) continue;
+      if (typeof track.id === 'string' && track.id) ids.add(track.id);
+      if (typeof track.mediaClipId === 'string' && track.mediaClipId) ids.add(track.mediaClipId);
+    }
+  };
+
+  for (const candidate of records) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+    const project = candidate as {
+      mediaLibrary?: unknown;
+      audioTracks?: unknown;
+      sequences?: unknown;
+    };
+    if (!Array.isArray(project.mediaLibrary)) continue;
+
+    for (const rawClip of project.mediaLibrary) {
+      if (!rawClip || typeof rawClip !== 'object') continue;
+      const clip = rawClip as { id?: unknown; isSample?: unknown };
+      if (clip.isSample === true) continue;
+      if (typeof clip.id === 'string' && clip.id) ids.add(clip.id);
+    }
+
+    collectTracks(project.audioTracks);
+    if (Array.isArray(project.sequences)) {
+      for (const sequence of project.sequences) {
+        if (sequence && typeof sequence === 'object') {
+          collectTracks((sequence as { audioTracks?: unknown }).audioTracks);
+        }
+      }
+    }
+  }
+
+  return ids;
+}
+
+async function deleteMediaBlobsIfUnreferenced(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  const db = await openDb();
+  if (!db) return;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction([STORE_DRAFTS, STORE_BLOBS], 'readwrite');
+        const request = tx.objectStore(STORE_DRAFTS).getAll();
+        request.onsuccess = () => {
+          const references = collectReferencedMediaBlobIds(request.result || []);
+          const blobStore = tx.objectStore(STORE_BLOBS);
+          for (const id of uniqueIds) {
+            if (!references.has(id)) blobStore.delete(id);
+          }
+        };
+        request.onerror = () => {
+          try { tx.abort(); } catch {}
+        };
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Nie udało się oczyścić nieużywanych plików.'));
+      tx.onabort = () => reject(tx.error || new Error('Czyszczenie nieużywanych plików zostało przerwane.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function pruneUnreferencedMediaBlobs(): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction([STORE_DRAFTS, STORE_BLOBS], 'readwrite');
+        const draftRequest = tx.objectStore(STORE_DRAFTS).getAll();
+        const keyRequest = tx.objectStore(STORE_BLOBS).getAllKeys();
+        let drafts: unknown[] | null = null;
+        let keys: IDBValidKey[] | null = null;
+        let pruned = false;
+
+        const pruneWhenReady = () => {
+          if (pruned || drafts === null || keys === null) return;
+          pruned = true;
+          const references = collectReferencedMediaBlobIds(drafts);
+          const blobStore = tx.objectStore(STORE_BLOBS);
+          for (const key of keys) {
+            if (!references.has(String(key))) blobStore.delete(key);
+          }
+        };
+
+        draftRequest.onsuccess = () => {
+          drafts = draftRequest.result || [];
+          pruneWhenReady();
+        };
+        keyRequest.onsuccess = () => {
+          keys = keyRequest.result || [];
+          pruneWhenReady();
+        };
+        draftRequest.onerror = () => { try { tx.abort(); } catch {} };
+        keyRequest.onerror = () => { try { tx.abort(); } catch {} };
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Nie udało się uporządkować pamięci projektu.'));
+      tx.onabort = () => reject(tx.error || new Error('Porządkowanie pamięci projektu zostało przerwane.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 function saveLocalDraftFallback(project: ProjectState): void {
   if (hasExternalMediaAssets(project)) {
     try {
@@ -196,6 +327,7 @@ export const studioStorage = {
     } finally {
       db.close();
     }
+    await pruneUnreferencedMediaBlobs().catch(() => undefined);
   },
 
   /**
@@ -266,6 +398,7 @@ export const studioStorage = {
     } finally {
       db.close();
     }
+    await pruneUnreferencedMediaBlobs().catch(() => undefined);
   },
 
   async loadProjectDraft(): Promise<ProjectState | null> {
@@ -317,6 +450,7 @@ export const studioStorage = {
     } finally {
       db.close();
     }
+    await pruneUnreferencedMediaBlobs().catch(() => undefined);
   },
 
   async saveMediaBlob(id: string, blob: Blob): Promise<void> {
@@ -357,6 +491,10 @@ export const studioStorage = {
     } finally {
       db.close();
     }
+  },
+
+  async deleteMediaBlobsIfUnreferenced(ids: string[]): Promise<void> {
+    await deleteMediaBlobsIfUnreferenced(ids);
   },
 
   async deleteMediaBlob(id: string): Promise<void> {
@@ -466,6 +604,7 @@ export const studioStorage = {
     } finally {
       db.close();
     }
+    await pruneUnreferencedMediaBlobs().catch(() => undefined);
   },
 
   async loadLocalProjectById(id: string): Promise<ProjectState | null> {
@@ -511,6 +650,7 @@ export const studioStorage = {
     } finally {
       db.close();
     }
+    await pruneUnreferencedMediaBlobs().catch(() => undefined);
   },
 
   async getProjectSaveDestination(id: string): Promise<SaveDestination> {
