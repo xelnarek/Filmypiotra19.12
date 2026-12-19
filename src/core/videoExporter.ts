@@ -32,6 +32,7 @@ export interface RenderExportResult {
   durationSec: number;
   width: number;
   height: number;
+  warnings: string[];
 }
 
 /** Returns the frame interval used by the real-time canvas renderer. */
