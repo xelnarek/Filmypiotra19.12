@@ -206,6 +206,10 @@ export function ExportView({
       // consuming CPU/GPU and media memory.
       abortRef.current?.abort();
       thumbRequestIdRef.current += 1;
+      if (thumbPreviewUrlRef.current) {
+        URL.revokeObjectURL(thumbPreviewUrlRef.current);
+        thumbPreviewUrlRef.current = null;
+      }
     },
     []
   );
@@ -485,8 +489,9 @@ export function ExportView({
 
   // Interactive Thumbnail / Okładka filmu states and methods
   const [thumbTime, setThumbTime] = useState<number>(0);
-  const [thumbDataUrl, setThumbDataUrl] = useState<string | null>(null);
+  const [thumbPreviewUrl, setThumbPreviewUrl] = useState<string | null>(null);
   const [isCapturingThumb, setIsCapturingThumb] = useState(false);
+  const thumbPreviewUrlRef = useRef<string | null>(null);
   const thumbDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const captureThumbnailFrame = async (targetSec: number) => {
@@ -501,8 +506,14 @@ export function ExportView({
       });
       // Slider changes can start a newer snapshot before an older render ends.
       // Only the most recent request is allowed to replace the preview.
+      const nextPreviewUrl = URL.createObjectURL(snap.blob);
       if (requestId === thumbRequestIdRef.current) {
-        setThumbDataUrl(snap.dataUrl);
+        const previousPreviewUrl = thumbPreviewUrlRef.current;
+        thumbPreviewUrlRef.current = nextPreviewUrl;
+        setThumbPreviewUrl(nextPreviewUrl);
+        if (previousPreviewUrl) URL.revokeObjectURL(previousPreviewUrl);
+      } else {
+        URL.revokeObjectURL(nextPreviewUrl);
       }
     } catch {
       // Non-blocking thumbnail snapshot
@@ -907,10 +918,10 @@ export function ExportView({
               </button>
             </div>
 
-            {thumbDataUrl ? (
+            {thumbPreviewUrl ? (
               <div className="relative rounded-xl overflow-hidden bg-black/60 border border-white/[0.1] max-w-md mx-auto flex items-center justify-center">
                 <img
-                  src={thumbDataUrl}
+                  src={thumbPreviewUrl}
                   alt="Podgląd wybranej klatki okładki"
                   className="w-full h-auto object-contain max-h-60"
                 />
