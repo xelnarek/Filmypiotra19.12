@@ -2,7 +2,7 @@ import type { ExportQuality, ExportResolution, ProjectState } from '../types/pro
 import {
   computeColorFilterCss,
   computeItemFrameTransform,
-  computeKaraokeWordIndex,
+  computeKaraokeWordIndexForLayer,
   computeTransitionVisual,
   getAudioTrackDuckFactor,
   getResolutionDimensions,
@@ -1003,8 +1003,7 @@ export async function renderProjectToVideo(
         }
 
         if (sub.style === 'karaoke') {
-          const subProgress = (safeT - sub.timelineStart) / Math.max(0.1, sub.duration);
-          const activeWordIdx = computeKaraokeWordIndex(sub.text, subProgress);
+          const activeWordIdx = computeKaraokeWordIndexForLayer(sub, safeT);
           let globalWordCursor = 0;
 
           ctx.textAlign = 'left';

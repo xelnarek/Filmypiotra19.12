@@ -1,6 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, Plus, Trash2, Download, Upload, Loader2, AlertCircle, CheckCheck } from 'lucide-react';
-import type { ProjectState, SubtitleStyle, TextLayer } from '../../types/project';
+import {
+  Sparkles,
+  Plus,
+  Trash2,
+  Download,
+  Upload,
+  Loader2,
+  AlertCircle,
+  CheckCheck,
+  Cpu,
+  Cloud,
+  Zap,
+  HardDrive,
+  X
+} from 'lucide-react';
+import type {
+  ProjectState,
+  SubtitleEngineMode,
+  SubtitleStyle,
+  TextLayer
+} from '../../types/project';
 import {
   exportSubtitlesToSrt,
   formatTimeSimple,
@@ -11,8 +30,14 @@ import {
 } from '../../core/timelineEngine';
 import {
   buildSubtitleLayersFromTranscription,
+  extractTimelineSpeechPcmWindows,
   transcribeProjectSubtitles
 } from '../../core/audioExtractor';
+import { mapWhisperWordsToTextLayers } from '../../core/localWhisper';
+import {
+  isLocalWhisperModelCached,
+  runLocalWhisperInWorker
+} from '../../core/whisperClient';
 import { useStudioToast } from '../common/ToastContext';
 
 interface SubtitlesPanelProps {
@@ -28,6 +53,51 @@ const POSITION_PRESETS: Array<{ label: string; value: number }> = [
   { label: 'Dół', value: 0.85 }
 ];
 
+const ENGINE_STORAGE_KEY = 'kapi_subtitle_engine_v1';
+
+const ENGINE_OPTIONS: Array<{
+  id: SubtitleEngineMode;
+  label: string;
+  sublabel: string;
+  icon: 'webgpu' | 'cpu' | 'cloud';
+}> = [
+  {
+    id: 'local_webgpu',
+    label: 'Lokalny AI (Darmowy – Najwyższa jakość WebGPU)',
+    sublabel: 'Whisper Large v3 Turbo • Offline w przeglądarce',
+    icon: 'webgpu'
+  },
+  {
+    id: 'local_cpu',
+    label: 'Lokalny AI (Szybki – Telefon / CPU)',
+    sublabel: 'Whisper Small (WASM) • Lżejszy dla starszych urządzeń',
+    icon: 'cpu'
+  },
+  {
+    id: 'gemini_cloud',
+    label: 'Chmura Gemini',
+    sublabel: 'Tryb zapasowy online przez API serwera',
+    icon: 'cloud'
+  }
+];
+
+function formatMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readStoredEngineMode(): SubtitleEngineMode {
+  try {
+    const raw = localStorage.getItem(ENGINE_STORAGE_KEY);
+    if (raw === 'local_webgpu' || raw === 'local_cpu' || raw === 'gemini_cloud') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'local_webgpu';
+}
+
 export function SubtitlesPanel({
   project,
   currentTime,
@@ -36,16 +106,27 @@ export function SubtitlesPanel({
 }: SubtitlesPanelProps) {
   const toast = useStudioToast();
   const srtInputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const [newText, setNewText] = useState('');
   const [newDuration, setNewDuration] = useState('3.0');
   const [newStyle, setNewStyle] = useState<SubtitleStyle>('cinematic');
   const [newPositionY, setNewPositionY] = useState<number>(0.85);
   const [newFontSize, setNewFontSize] = useState<number>(22);
+  const [engineMode, setEngineMode] = useState<SubtitleEngineMode>(readStoredEngineMode);
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
+  const [isModelCached, setIsModelCached] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [aiStatus, setAiStatus] = useState('');
   const [aiError, setAiError] = useState('');
+  const [fallbackNotice, setFallbackNotice] = useState('');
+  const [downloadProgress, setDownloadProgress] = useState<{
+    percent: number;
+    loadedBytes: number;
+    totalBytes: number;
+    activeFile?: string;
+  } | null>(null);
+  const [transcribePercent, setTranscribePercent] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -61,6 +142,37 @@ export function SubtitlesPanel({
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (engineMode === 'gemini_cloud') {
+      setIsModelCached(false);
+      return;
+    }
+    isLocalWhisperModelCached(engineMode).then((cached) => {
+      if (active) setIsModelCached(cached);
+    });
+    return () => {
+      active = false;
+    };
+  }, [engineMode]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleSelectEngine = (mode: SubtitleEngineMode) => {
+    setEngineMode(mode);
+    setAiError('');
+    setFallbackNotice('');
+    try {
+      localStorage.setItem(ENGINE_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const sortedLayers = [...project.textLayers].sort(
     (a, b) => a.timelineStart - b.timelineStart
@@ -91,11 +203,20 @@ export function SubtitlesPanel({
     onSaveTextLayers(
       project.textLayers.map((l) => {
         if (l.id !== id) return l;
-        const merged = { ...l, ...updates };
+        const merged: TextLayer = { ...l, ...updates };
         if (updates.style) {
           const pal = getSubtitleStylePalette(updates.style);
           merged.color = pal.textColor;
           merged.backgroundColor = pal.backgroundColor;
+        }
+        if (updates.text !== undefined && Array.isArray(l.words)) {
+          const nextTokens = updates.text.trim().split(/\s+/).filter(Boolean);
+          const sameWordCount =
+            nextTokens.length === l.words.length &&
+            nextTokens.every((tok, idx) => tok === l.words![idx].text);
+          if (!sameWordCount) {
+            merged.words = undefined;
+          }
         }
         return merged;
       })
@@ -122,38 +243,125 @@ export function SubtitlesPanel({
     onSaveTextLayers(project.textLayers.filter((l) => l.id !== id));
   };
 
+  const handleCancelAi = () => {
+    abortRef.current?.abort();
+  };
+
   const handleGenerateAi = async () => {
     if (getTotalTimelineDuration(project.timelineItems) <= 0 && project.audioTracks.length === 0) {
       setAiError('Dodaj najpierw klip z dźwiękiem lub nagranie audio na oś czasu.');
       return;
     }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsGenerating(true);
     setAiError('');
-    setAiStatus('Analizuję ścieżkę dźwiękową…');
+    setFallbackNotice('');
+    setDownloadProgress(null);
+    setTranscribePercent(null);
+    setAiStatus('Przygotowuję ścieżkę audio 16 kHz…');
+
     try {
-      const { segments, totalDurationSec } = await transcribeProjectSubtitles(
+      if (engineMode === 'gemini_cloud') {
+        const { segments, totalDurationSec } = await transcribeProjectSubtitles(
+          project,
+          (msg) => setAiStatus(msg)
+        );
+        if (segments.length === 0) {
+          toast.showInfo('Nie wykryto mowy ludzkiej w tym materiale.');
+          return;
+        }
+        const generated = buildSubtitleLayersFromTranscription(
+          segments,
+          Math.max(getTotalTimelineDuration(project.timelineItems), totalDurationSec),
+          newStyle,
+          { positionY: newPositionY, fontSize: newFontSize }
+        );
+        onSaveTextLayers(generated);
+        toast.showSuccess(`Wygenerowano ${generated.length} zsynchronizowanych napisów PL (Gemini).`);
+        return;
+      }
+
+      const { windows, totalDurationSec } = await extractTimelineSpeechPcmWindows(
         project,
         (msg) => setAiStatus(msg)
       );
-      if (segments.length === 0) {
-        toast.showInfo('Nie wykryto mowy ludzkiej w tym materiale.');
+
+      if (controller.signal.aborted) return;
+
+      if (windows.length === 0) {
+        toast.showInfo('Nie wykryto aktywnej mowy (VAD) w ścieżkach dźwiękowych — pominięto ciszę i tło.');
         return;
       }
-      const generated = buildSubtitleLayersFromTranscription(
-        segments,
+
+      setAiStatus(
+        `Wykryto ${windows.length} ${windows.length === 1 ? 'fragment mowy' : 'fragmenty mowy'} — uruchamiam lokalny model Whisper…`
+      );
+      setTranscribePercent(0);
+
+      const result = await runLocalWhisperInWorker(engineMode, windows, {
+        signal: controller.signal,
+        onStatus: (msg) => setAiStatus(msg),
+        onFallbackNotice: (notice) => setFallbackNotice(notice),
+        onDownloadProgress: (dl) => {
+          if (dl.totalBytes > 0) {
+            setDownloadProgress({
+              percent: dl.percent,
+              loadedBytes: dl.loadedBytes,
+              totalBytes: dl.totalBytes,
+              activeFile: dl.activeFile
+            });
+          }
+        },
+        onTranscribeProgress: (prog) => {
+          // Model loading completed once transcription progress starts
+          setDownloadProgress(null);
+          setTranscribePercent(prog.percent);
+        }
+      });
+
+      isLocalWhisperModelCached(
+        result.deviceUsed === 'webgpu' ? 'local_webgpu' : 'local_cpu'
+      ).then((cached) => setIsModelCached(cached));
+
+      if (result.words.length === 0) {
+        toast.showInfo('Lokalny model nie rozpoznał wyraźnych słów w tym materiale.');
+        return;
+      }
+
+      const generated = mapWhisperWordsToTextLayers(
+        result.words,
         Math.max(getTotalTimelineDuration(project.timelineItems), totalDurationSec),
         newStyle,
         { positionY: newPositionY, fontSize: newFontSize }
       );
+
+      if (generated.length === 0) {
+        toast.showInfo('Nie udało się zbudować napisów z rozpoznanej mowy.');
+        return;
+      }
+
       onSaveTextLayers(generated);
-      toast.showSuccess(`Wygenerowano ${generated.length} zsynchronizowanych napisów PL.`);
-    } catch (reason) {
-      setAiError(
-        reason instanceof Error ? reason.message : 'Błąd podczas generowania napisów AI.'
+      const engineBadge = result.deviceUsed === 'webgpu' ? 'WebGPU' : 'CPU/WASM';
+      toast.showSuccess(
+        `Wygenerowano ${generated.length} napisów PL ze znacznikami słów (${engineBadge}).`
       );
+    } catch (reason) {
+      if (controller.signal.aborted) {
+        toast.showInfo('Anulowano generowanie napisów AI.');
+      } else {
+        setAiError(
+          reason instanceof Error ? reason.message : 'Błąd podczas generowania napisów AI.'
+        );
+      }
     } finally {
+      abortRef.current = null;
       setIsGenerating(false);
       setAiStatus('');
+      setDownloadProgress(null);
+      setTranscribePercent(null);
     }
   };
 
@@ -187,6 +395,8 @@ export function SubtitlesPanel({
     }
   };
 
+  const isCloudUnavailable = engineMode === 'gemini_cloud' && aiAvailable === false;
+
   return (
     <div className="space-y-4">
       <input
@@ -197,28 +407,140 @@ export function SubtitlesPanel({
         className="hidden"
       />
 
-      {/* AI Generation */}
+      {/* AI Generation & Engine Selection */}
       <section className="space-y-2.5">
-        <button
-          type="button"
-          onClick={handleGenerateAi}
-          disabled={isGenerating || aiAvailable === false}
-          className="w-full min-h-[42px] px-3 rounded-lg bg-[#00C2CB] hover:bg-[#2DD4DF] disabled:opacity-45 text-[#071618] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-        >
-          {isGenerating ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Sparkles className="w-4 h-4" />
-          )}
-          <span>{isGenerating ? 'Rozpoznawanie mowy…' : 'Auto-napisy PL (z dźwięku)'}</span>
-        </button>
+        <div className="space-y-1.5" role="radiogroup" aria-label="Silnik rozpoznawania mowy">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-[#F5F7FA]">Silnik transkrypcji PL</span>
+            {engineMode !== 'gemini_cloud' && (
+              <span className="inline-flex items-center gap-1 text-[10px] text-[#2DD4DF]">
+                <HardDrive className="w-3 h-3" />
+                {isModelCached ? 'W cache offline' : 'Pobierze do cache PWA'}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-1.5">
+            {ENGINE_OPTIONS.map((opt) => {
+              const selected = engineMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={isGenerating}
+                  onClick={() => handleSelectEngine(opt.id)}
+                  className={`w-full min-h-[44px] px-2.5 py-2 rounded-lg border text-left flex items-start gap-2 cursor-pointer transition-colors disabled:opacity-55 ${
+                    selected
+                      ? 'bg-[#00C2CB]/14 border-[#00C2CB] text-white'
+                      : 'bg-[#0B0C0E] border-white/[0.08] text-[#C8D0DC] hover:border-white/20'
+                  }`}
+                >
+                  <span className="mt-0.5 shrink-0 text-[#00C2CB]">
+                    {opt.icon === 'webgpu' && <Zap className="w-3.5 h-3.5" />}
+                    {opt.icon === 'cpu' && <Cpu className="w-3.5 h-3.5" />}
+                    {opt.icon === 'cloud' && <Cloud className="w-3.5 h-3.5" />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[11px] font-semibold leading-tight break-words">
+                      {opt.label}
+                    </span>
+                    <span className="block text-[10px] text-[#8E99AA] mt-0.5 leading-tight">
+                      {opt.sublabel}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-        {aiStatus && <p className="text-[11px] text-[#A9B3C1]">{aiStatus}</p>}
-        {aiAvailable === false && (
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={handleGenerateAi}
+            disabled={isGenerating || isCloudUnavailable}
+            className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#00C2CB] hover:bg-[#2DD4DF] disabled:opacity-45 text-[#071618] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            {isGenerating ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Sparkles className="w-4 h-4 shrink-0" />
+            )}
+            <span>{isGenerating ? 'Rozpoznawanie mowy…' : 'Auto-napisy PL (z dźwięku)'}</span>
+          </button>
+          {isGenerating && engineMode !== 'gemini_cloud' && (
+            <button
+              type="button"
+              onClick={handleCancelAi}
+              aria-label="Anuluj transkrypcję"
+              title="Anuluj transkrypcję"
+              className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg bg-[#1D2026] hover:bg-rose-500/20 border border-white/[0.1] text-[#F5F7FA] hover:text-rose-200 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* First-run model weights download progress bar */}
+        {downloadProgress && (
+          <div className="rounded-lg bg-[#12151A] border border-[#00C2CB]/30 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium text-[#E5E9F0] truncate">
+                Pobieranie wag modelu{downloadProgress.activeFile ? `: ${downloadProgress.activeFile}` : '…'}
+              </span>
+              <span className="font-mono tabular-nums text-[#00C2CB] shrink-0">
+                {downloadProgress.percent}%
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full bg-[#00C2CB] transition-all duration-150"
+                style={{ width: `${downloadProgress.percent}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-[#8E99AA]">
+              <span>Zapisywane w cache offline (PWA)</span>
+              <span className="font-mono tabular-nums">
+                {formatMb(downloadProgress.loadedBytes)} / {formatMb(downloadProgress.totalBytes)}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Transcription progress bar */}
+        {transcribePercent !== null && (
+          <div className="rounded-lg bg-[#12151A] border border-white/[0.08] p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium text-[#E5E9F0]">Postęp transkrypcji mowy</span>
+              <span className="font-mono tabular-nums text-[#2DD4DF] font-semibold">
+                {transcribePercent}%
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full bg-[#2DD4DF] transition-all duration-200"
+                style={{ width: `${transcribePercent}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {aiStatus && <p className="text-[11px] text-[#A9B3C1] leading-snug">{aiStatus}</p>}
+
+        {fallbackNotice && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{fallbackNotice}</span>
+          </div>
+        )}
+
+        {isCloudUnavailable && (
           <p className="text-[11px] text-[#A9B3C1]">
-            Transkrypcja serwerowa jest obecnie niedostępna. Możesz dodawać napisy ręcznie lub wczytać plik SRT.
+            Chmura Gemini nie jest skonfigurowana na serwerze. Wybierz jeden z darmowych silników lokalnych powyżej.
           </p>
         )}
+
         {aiError && (
           <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-200">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -230,7 +552,7 @@ export function SubtitlesPanel({
           <button
             type="button"
             onClick={() => srtInputRef.current?.click()}
-            className="min-h-[38px] rounded-lg bg-[#1D2026] hover:bg-[#262A32] text-[#F5F7FA] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            className="min-h-[40px] rounded-lg bg-[#1D2026] hover:bg-[#262A32] text-[#F5F7FA] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
           >
             <Upload className="w-3.5 h-3.5 text-[#00C2CB]" />
             <span>Wczytaj SRT</span>
@@ -239,7 +561,7 @@ export function SubtitlesPanel({
             type="button"
             onClick={handleExportSrt}
             disabled={sortedLayers.length === 0}
-            className="min-h-[38px] rounded-lg bg-[#1D2026] hover:bg-[#262A32] disabled:opacity-40 text-[#F5F7FA] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            className="min-h-[40px] rounded-lg bg-[#1D2026] hover:bg-[#262A32] disabled:opacity-40 text-[#F5F7FA] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
           >
             <Download className="w-3.5 h-3.5 text-[#00C2CB]" />
             <span>Eksport SRT</span>
@@ -261,7 +583,7 @@ export function SubtitlesPanel({
             value={newStyle}
             onChange={(e) => setNewStyle(e.target.value as SubtitleStyle)}
             aria-label="Styl napisu"
-            className="toolbar-select h-9 px-2 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs text-white focus:border-[#00C2CB] focus:outline-none"
+            className="toolbar-select h-10 px-2 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs text-white focus:border-[#00C2CB] focus:outline-none"
           >
             <option value="cinematic">Kinowy</option>
             <option value="karaoke">Karaoke (słowo po słowie)</option>
@@ -276,7 +598,7 @@ export function SubtitlesPanel({
             value={newDuration}
             onChange={(e) => setNewDuration(e.target.value)}
             aria-label="Czas trwania w sekundach"
-            className="h-9 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs font-mono tabular-nums text-white focus:border-[#00C2CB] focus:outline-none"
+            className="h-10 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs font-mono tabular-nums text-white focus:border-[#00C2CB] focus:outline-none"
           />
         </div>
 
@@ -306,7 +628,7 @@ export function SubtitlesPanel({
                 type="button"
                 aria-pressed={active}
                 onClick={() => setNewPositionY(pos.value)}
-                className={`h-8 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                className={`min-h-[38px] rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
                   active
                     ? 'bg-[#00C2CB]/15 border border-[#00C2CB] text-[#2DD4DF] font-semibold'
                     : 'bg-[#0B0C0E] border border-white/[0.08] text-[#A9B3C1] hover:text-white'
@@ -322,7 +644,7 @@ export function SubtitlesPanel({
           <button
             type="button"
             onClick={handleApplyStyleToAll}
-            className="w-full min-h-[34px] rounded-lg bg-[#00C2CB]/12 hover:bg-[#00C2CB]/22 border border-[#00C2CB]/35 text-[#2DD4DF] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            className="w-full min-h-[38px] rounded-lg bg-[#00C2CB]/12 hover:bg-[#00C2CB]/22 border border-[#00C2CB]/35 text-[#2DD4DF] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
           >
             <CheckCheck className="w-3.5 h-3.5" />
             <span>Zastosuj styl i rozmiar do wszystkich ({sortedLayers.length})</span>
@@ -340,7 +662,7 @@ export function SubtitlesPanel({
           type="button"
           onClick={handleAddCue}
           disabled={!newText.trim()}
-          className="w-full min-h-[38px] rounded-lg bg-[#1D2026] hover:bg-[#262A32] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          className="w-full min-h-[40px] rounded-lg bg-[#1D2026] hover:bg-[#262A32] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
         >
           <Plus className="w-3.5 h-3.5 text-[#00C2CB]" />
           <span>Dodaj napis w miejscu kursora</span>
@@ -378,14 +700,21 @@ export function SubtitlesPanel({
                   >
                     {formatTimeSimple(layer.timelineStart)} → {formatTimeSimple(layer.timelineStart + layer.duration)}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteLayer(layer.id)}
-                    aria-label="Usuń napis"
-                    className="w-7 h-7 flex items-center justify-center rounded-md text-[#A9B3C1] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {Array.isArray(layer.words) && layer.words.length > 0 && (
+                      <span className="text-[10px] text-[#2DD4DF]/80 font-mono">
+                        {layer.words.length} sł.
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLayer(layer.id)}
+                      aria-label="Usuń napis"
+                      className="w-8 h-8 flex items-center justify-center rounded-md text-[#A9B3C1] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <input
                   type="text"
@@ -401,7 +730,7 @@ export function SubtitlesPanel({
                       handleUpdateLayer(layer.id, { style: e.target.value as SubtitleStyle })
                     }
                     aria-label="Styl tego napisu"
-                    className="toolbar-select h-8 px-1.5 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
+                    className="toolbar-select h-9 px-1.5 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
                   >
                     <option value="cinematic">Kinowy</option>
                     <option value="karaoke">Karaoke</option>
@@ -423,7 +752,7 @@ export function SubtitlesPanel({
                         });
                       }
                     }}
-                    className="h-8 px-2 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] font-mono tabular-nums text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
+                    className="h-9 px-2 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] font-mono tabular-nums text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
                   />
                   <input
                     type="number"
@@ -439,7 +768,7 @@ export function SubtitlesPanel({
                         });
                       }
                     }}
-                    className="h-8 px-2 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] font-mono tabular-nums text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
+                    className="h-9 px-2 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] font-mono tabular-nums text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
                   />
                 </div>
               </div>

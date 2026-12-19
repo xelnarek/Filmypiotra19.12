@@ -21,7 +21,7 @@ import type {
 } from '../../types/project';
 import {
   computeItemFrameTransform,
-  computeKaraokeWordIndex,
+  computeKaraokeWordIndexForLayer,
   formatTimePrecise,
   getSubtitleStylePalette,
   wrapSubtitleLines
@@ -796,10 +796,10 @@ export function MontagePreviewStage({
               const lines = wrapSubtitleLines(sub.text, aspectMode === '9:16' ? 24 : 40);
               const livePosY = subDrag && subDrag.subId === sub.id ? subDrag.posY : sub.positionY;
               const canDragSub = Boolean(onUpdateSubtitlePosition);
-              const subProgress =
-                (currentTime - sub.timelineStart) / Math.max(0.1, sub.duration);
               const activeWordIdx =
-                sub.style === 'karaoke' ? computeKaraokeWordIndex(sub.text, subProgress) : -1;
+                sub.style === 'karaoke'
+                  ? computeKaraokeWordIndexForLayer(sub, currentTime)
+                  : -1;
               let wordCursor = 0;
 
               return (

@@ -155,6 +155,14 @@ export interface AudioTrackItem {
   file?: File;
 }
 
+export interface SubtitleWordTimestamp {
+  text: string;
+  startSec: number;
+  endSec: number;
+}
+
+export type SubtitleEngineMode = 'local_webgpu' | 'local_cpu' | 'gemini_cloud';
+
 export interface TextLayer {
   id: string;
   text: string;
@@ -166,6 +174,7 @@ export interface TextLayer {
   fontSize: number;
   color: string;
   backgroundColor: string;
+  words?: SubtitleWordTimestamp[];
 }
 
 export interface ProjectSequence {

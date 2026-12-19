@@ -1,5 +1,10 @@
 import type { ProjectState, SubtitleStyle, TextLayer } from '../types/project';
 import { getSubtitleStylePalette, roundTime } from './timelineEngine';
+import {
+  mergeAdjacentVadWindows,
+  WHISPER_SAMPLE_RATE,
+  type ExtractedSpeechPcmWindow
+} from './localWhisper';
 
 export interface TranscribedSegmentInput {
   startSec: number;
@@ -191,15 +196,19 @@ export interface ExtractedSpeechResult {
   speechWindows: SpeechWindow[];
 }
 
-/**
- * Extracts and mixes all audible video clips + voiceover/audio tracks across the entire timeline
- * (split cleanly into chunks so arbitrarily long projects never hit payload or duration caps).
- */
-export async function extractTimelineSpeechAudioChunks(
+interface RenderedPcmChunk {
+  samples: Float32Array;
+  offsetSec: number;
+  durationSec: number;
+  sourceCount: number;
+  speechWindows: SpeechWindow[];
+}
+
+async function renderTimelineSpeechPcmBlocks(
   project: ProjectState,
   onStatus?: (label: string) => void,
   chunkDurationSec = 240
-): Promise<{ chunks: ExtractedSpeechResult[]; totalDurationSec: number }> {
+): Promise<{ blocks: RenderedPcmChunk[]; totalDurationSec: number; totalSources: number }> {
   if (typeof AudioContext === 'undefined' || typeof OfflineAudioContext === 'undefined') {
     throw new Error('Twoja przeglądarka nie obsługuje ekstrakcji ścieżki dźwiękowej WebAudio.');
   }
@@ -240,7 +249,6 @@ export async function extractTimelineSpeechAudioChunks(
   };
 
   try {
-    // Pre-decode all relevant audio sources once
     const videoEntries: Array<{
       item: (typeof sortedItems)[number];
       buffer: AudioBuffer;
@@ -253,9 +261,14 @@ export async function extractTimelineSpeechAudioChunks(
       if (buf) videoEntries.push({ item, buffer: buf });
     }
 
-    const candidateAudioTracks = project.audioTracks.filter((tr) => !tr.muted && tr.objectUrl);
+    // Prioritize speech tracks: when video clips contain audio, include voiceover tracks (A2)
+    // and ignore background music/SFX so music does not drown out spoken dialogue.
+    const candidateAudioTracks = project.audioTracks.filter(
+      (tr) => !tr.muted && tr.objectUrl && tr.trackType !== 'sfx'
+    );
+    const hasVoiceover = candidateAudioTracks.some((tr) => tr.trackType === 'voiceover');
     const prioritizedTracks =
-      videoEntries.length > 0
+      videoEntries.length > 0 || hasVoiceover
         ? candidateAudioTracks.filter((tr) => tr.trackType === 'voiceover')
         : candidateAudioTracks;
 
@@ -274,10 +287,11 @@ export async function extractTimelineSpeechAudioChunks(
       );
     }
 
-    const sampleRate = 16000;
-    const chunks: ExtractedSpeechResult[] = [];
+    const sampleRate = WHISPER_SAMPLE_RATE;
+    const blocks: RenderedPcmChunk[] = [];
     const safeChunkLen = Math.max(30, chunkDurationSec);
     const totalChunks = Math.ceil(totalDuration / safeChunkLen);
+    let totalSources = 0;
 
     for (let c = 0; c < totalChunks; c++) {
       const chunkStart = c * safeChunkLen;
@@ -287,12 +301,18 @@ export async function extractTimelineSpeechAudioChunks(
 
       onStatus?.(
         totalChunks > 1
-          ? `Przygotowywanie audio (${c + 1}/${totalChunks})…`
-          : 'Przygotowywanie próbki audio do rozpoznania mowy...'
+          ? `Miksowanie audio 16 kHz (${c + 1}/${totalChunks})…`
+          : 'Miksowanie i oczyszczanie ścieżki audio 16 kHz…'
       );
 
       const totalSamples = Math.max(sampleRate / 2, Math.ceil(chunkDur * sampleRate));
       const offline = new OfflineAudioContext(1, totalSamples, sampleRate);
+      // Sub-80Hz highpass removes wind/handling rumble while keeping vocal formants crisp
+      const highpass = offline.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 80;
+      highpass.connect(offline.destination);
+
       let chunkSourceCount = 0;
 
       for (const { item, buffer } of videoEntries) {
@@ -318,7 +338,7 @@ export async function extractTimelineSpeechAudioChunks(
         const gain = offline.createGain();
         gain.gain.value = Math.max(0.1, Math.min(1.5, item.volume ?? 1));
         src.connect(gain);
-        gain.connect(offline.destination);
+        gain.connect(highpass);
 
         const maxSourceSpan = Math.min(buffer.duration - offsetInSource, overlapDur * speed);
         if (maxSourceSpan > 0.05) {
@@ -345,22 +365,20 @@ export async function extractTimelineSpeechAudioChunks(
         const gain = offline.createGain();
         gain.gain.value = Math.max(0.1, Math.min(1.5, track.volume ?? 1));
         src.connect(gain);
-        gain.connect(offline.destination);
+        gain.connect(highpass);
         src.start(overlapStart - chunkStart, offsetInSource, playDur);
         chunkSourceCount++;
       }
 
       if (chunkSourceCount === 0) continue;
+      totalSources += chunkSourceCount;
 
       const renderedBuffer = await offline.startRendering();
-      const channelData = renderedBuffer.getChannelData(0);
+      const channelData = new Float32Array(renderedBuffer.getChannelData(0));
       const speechWindows = detectSpeechWindowsFromPcm(channelData, sampleRate, 0);
-      const wavBlob = encodeMonoPcmToWavBlob(channelData, sampleRate);
-      const audioBase64 = await blobToBase64(wavBlob);
 
-      chunks.push({
-        audioBase64,
-        mimeType: 'audio/wav',
+      blocks.push({
+        samples: channelData,
         offsetSec: roundTime(chunkStart),
         durationSec: roundTime(chunkDur),
         sourceCount: chunkSourceCount,
@@ -368,10 +386,77 @@ export async function extractTimelineSpeechAudioChunks(
       });
     }
 
-    return { chunks, totalDurationSec: totalDuration };
+    return { blocks, totalDurationSec: totalDuration, totalSources };
   } finally {
     await decodeCtx.close().catch(() => {});
   }
+}
+
+/**
+ * Extracts mono 16 kHz Float32Array speech windows filtered by acoustic VAD so the local
+ * Whisper Web Worker only processes genuine spoken intervals and skips silence or music-only gaps.
+ */
+export async function extractTimelineSpeechPcmWindows(
+  project: ProjectState,
+  onStatus?: (label: string) => void
+): Promise<{ windows: ExtractedSpeechPcmWindow[]; totalDurationSec: number; sourceCount: number }> {
+  const { blocks, totalDurationSec, totalSources } = await renderTimelineSpeechPcmBlocks(
+    project,
+    onStatus,
+    240
+  );
+
+  const windows: ExtractedSpeechPcmWindow[] = [];
+  for (const block of blocks) {
+    const mergedRanges = mergeAdjacentVadWindows(block.speechWindows, 1.0, 90);
+    for (const range of mergedRanges) {
+      const startSample = Math.max(0, Math.floor(range.startSec * WHISPER_SAMPLE_RATE));
+      const endSample = Math.min(
+        block.samples.length,
+        Math.ceil(range.endSec * WHISPER_SAMPLE_RATE)
+      );
+      if (endSample - startSample < WHISPER_SAMPLE_RATE * 0.14) continue;
+      windows.push({
+        startSec: roundTime(block.offsetSec + range.startSec),
+        endSec: roundTime(block.offsetSec + range.endSec),
+        samples: block.samples.slice(startSample, endSample)
+      });
+    }
+  }
+
+  return { windows, totalDurationSec, sourceCount: totalSources };
+}
+
+/**
+ * Extracts and mixes all audible video clips + voiceover/audio tracks across the entire timeline
+ * (split cleanly into chunks so arbitrarily long projects never hit payload or duration caps).
+ */
+export async function extractTimelineSpeechAudioChunks(
+  project: ProjectState,
+  onStatus?: (label: string) => void,
+  chunkDurationSec = 240
+): Promise<{ chunks: ExtractedSpeechResult[]; totalDurationSec: number }> {
+  const { blocks, totalDurationSec } = await renderTimelineSpeechPcmBlocks(
+    project,
+    onStatus,
+    chunkDurationSec
+  );
+
+  const chunks: ExtractedSpeechResult[] = [];
+  for (const block of blocks) {
+    const wavBlob = encodeMonoPcmToWavBlob(block.samples, WHISPER_SAMPLE_RATE);
+    const audioBase64 = await blobToBase64(wavBlob);
+    chunks.push({
+      audioBase64,
+      mimeType: 'audio/wav',
+      offsetSec: block.offsetSec,
+      durationSec: block.durationSec,
+      sourceCount: block.sourceCount,
+      speechWindows: block.speechWindows
+    });
+  }
+
+  return { chunks, totalDurationSec };
 }
 
 export async function extractTimelineSpeechAudio(

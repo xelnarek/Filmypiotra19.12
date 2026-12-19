@@ -536,13 +536,19 @@ export function sanitizeProjectForStorage(project: ProjectState): ProjectState {
     timelineItems: resequenceTimelineItems(project.timelineItems || []),
     overlayItems: (project.overlayItems || []).map((o) => ({ ...o })),
     audioTracks: (project.audioTracks || []).map(cleanAudio),
-    textLayers: (project.textLayers || []).map((t) => ({ ...t })),
+    textLayers: (project.textLayers || []).map((t) => ({
+      ...t,
+      ...(t.words ? { words: t.words.map((w) => ({ ...w })) } : {})
+    })),
     sequences: (project.sequences || []).map((seq) => ({
       ...seq,
       timelineItems: resequenceTimelineItems(seq.timelineItems || []),
       overlayItems: (seq.overlayItems || []).map((o) => ({ ...o })),
       audioTracks: (seq.audioTracks || []).map(cleanAudio),
-      textLayers: (seq.textLayers || []).map((t) => ({ ...t }))
+      textLayers: (seq.textLayers || []).map((t) => ({
+        ...t,
+        ...(t.words ? { words: t.words.map((w) => ({ ...w })) } : {})
+      }))
     }))
   };
 }
@@ -1265,6 +1271,38 @@ export function computeKaraokeWordIndex(text: string, progress01: number): numbe
 }
 
 /**
+ * Resolves active Karaoke word index using exact word-level timestamps when available and synced
+ * with the current cue text, otherwise falling back to proportional character-weighted timing.
+ */
+export function computeKaraokeWordIndexForLayer(
+  layer: Pick<TextLayer, 'text' | 'timelineStart' | 'duration' | 'words'>,
+  currentTimeSec: number
+): number {
+  const renderedWords = layer.text.trim().split(/\s+/).filter(Boolean);
+  if (renderedWords.length <= 1) return 0;
+
+  if (Array.isArray(layer.words) && layer.words.length === renderedWords.length) {
+    const safeT = Number.isFinite(currentTimeSec) ? currentTimeSec : layer.timelineStart;
+    if (safeT <= layer.words[0].startSec) return 0;
+
+    let lastStartedIdx = 0;
+    for (let i = 0; i < layer.words.length; i++) {
+      const w = layer.words[i];
+      if (safeT >= w.startSec - 0.02 && safeT <= w.endSec + 0.02) {
+        return i;
+      }
+      if (safeT >= w.startSec - 0.02) {
+        lastStartedIdx = i;
+      }
+    }
+    return Math.max(0, Math.min(layer.words.length - 1, lastStartedIdx));
+  }
+
+  const subProgress = (currentTimeSec - layer.timelineStart) / Math.max(0.1, layer.duration);
+  return computeKaraokeWordIndex(layer.text, subProgress);
+}
+
+/**
  * Clones a sequence with independent IDs for timeline items, audio tracks, and text layers
  * so editing a 9:16 Reels version never mutates the original master sequence.
  */
@@ -1297,7 +1335,8 @@ export function cloneSequenceForFormat(
   }));
   const clonedText: TextLayer[] = (source.textLayers || []).map((layer, idx) => ({
     ...layer,
-    id: `txt_${idSuffix}_${idx}`
+    id: `txt_${idSuffix}_${idx}`,
+    ...(layer.words ? { words: layer.words.map((w) => ({ ...w })) } : {})
   }));
 
   return {
