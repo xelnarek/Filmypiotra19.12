@@ -67,3 +67,13 @@ export function findStaleCloudDocumentIds(
   const retained = new Set(retainedIds);
   return Array.from(new Set(existingIds.filter((id) => !retained.has(id))));
 }
+
+
+/**
+ * Project metadata lives below users/{uid}. Treat ownerless records from older
+ * schema versions as legacy-owned; never delete a document explicitly marked
+ * as belonging to another account.
+ */
+export function isOwnedCloudProjectMetadata(ownerId: unknown, userId: string): boolean {
+  return ownerId === userId || ownerId === undefined || ownerId === null || ownerId === '';
+}
