@@ -42,7 +42,8 @@ import {
 import { getOrCreateSfxWavUrl } from '../core/sfxLibrary';
 import {
   findStaleCloudDocumentIds,
-  getCloudProjectSyncLimitIssues
+  getCloudProjectSyncLimitIssues,
+  isOwnedCloudProjectMetadata
 } from '../core/cloudProjectSync';
 
 const projectSyncQueues = new Map<string, Promise<void>>();
@@ -223,7 +224,7 @@ async function deleteStaleProjectMetadataPages(
     // The path is scoped to one user's project. Still verify ownerId before
     // deleting so legacy or unexpected foreign metadata is never removed.
     const staleDocuments = snapshot.docs.filter(
-      (entry) => entry.data().ownerId === uid && !retained.has(entry.id)
+      (entry) => isOwnedCloudProjectMetadata(entry.data().ownerId, uid) && !retained.has(entry.id)
     );
     if (staleDocuments.length > 0) {
       const batch = writeBatch(db);
@@ -513,18 +514,27 @@ async function deleteOwnedSubcollectionDocuments(
 ): Promise<void> {
   const path = collection(db, 'users', uid, 'projects', projectId, subcollectionName);
   const pageSize = 400;
+  let lastDocumentId: string | null = null;
   while (true) {
-    const snapshot = await getDocs(
-      query(path, where('ownerId', '==', uid), limit(pageSize))
-    );
+    const pageQuery: Query = lastDocumentId
+      ? query(path, orderBy(documentId()), startAfter(lastDocumentId), limit(pageSize))
+      : query(path, orderBy(documentId()), limit(pageSize));
+    const snapshot = await getDocs(pageQuery);
     if (snapshot.empty) return;
 
-    const batch = writeBatch(db);
-    snapshot.docs.forEach((entry) => batch.delete(entry.ref));
-    await batch.commit();
+    const ownedDocuments = snapshot.docs.filter((entry) =>
+      isOwnedCloudProjectMetadata(entry.data().ownerId, uid)
+    );
+    if (ownedDocuments.length > 0) {
+      const batch = writeBatch(db);
+      ownedDocuments.forEach((entry) => batch.delete(entry.ref));
+      await batch.commit();
+    }
 
-    // Continue until the subcollection is empty. This also handles older projects
-    // whose export history grew beyond the current UI's visible limit.
+    // Continue through every page, including any explicitly foreign-owned
+    // document which is deliberately preserved rather than deleted.
+    lastDocumentId = snapshot.docs[snapshot.docs.length - 1].id;
+    if (snapshot.size < pageSize) return;
   }
 }
 

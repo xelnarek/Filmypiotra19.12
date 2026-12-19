@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   CLOUD_PROJECT_SYNC_LIMITS,
   findStaleCloudDocumentIds,
-  getCloudProjectSyncLimitIssues
+  getCloudProjectSyncLimitIssues,
+  isOwnedCloudProjectMetadata
 } from './cloudProjectSync';
 import type { ProjectState } from '../types/project';
 
@@ -120,4 +121,13 @@ test('cloud sync refuses to drop word-level subtitle timing metadata', () => {
   const issues = getCloudProjectSyncLimitIssues(project);
   assert.equal(issues.length, 1);
   assert.match(issues[0], /znaczniki słów/);
+});
+
+
+test('legacy cloud metadata without ownerId is considered owned only inside the user-scoped project path', () => {
+  assert.equal(isOwnedCloudProjectMetadata('user-123', 'user-123'), true);
+  assert.equal(isOwnedCloudProjectMetadata(undefined, 'user-123'), true);
+  assert.equal(isOwnedCloudProjectMetadata(null, 'user-123'), true);
+  assert.equal(isOwnedCloudProjectMetadata('', 'user-123'), true);
+  assert.equal(isOwnedCloudProjectMetadata('another-user', 'user-123'), false);
 });
