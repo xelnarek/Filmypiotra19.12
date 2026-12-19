@@ -281,17 +281,73 @@ export function OverlaysPanel({
       </section>
 
       {/* Animated Intro / Outro Card Presets */}
-      <section className="space-y-2 pt-3 border-t border-white/[0.08]">
-        <h3 className="text-xs font-semibold text-[#F5F7FA] flex items-center gap-1.5">
-          <Sparkles className="w-3.5 h-3.5 text-[#00C2CB]" />
-          <span>Gotowe plansze Intro i Outro</span>
-        </h3>
-        <div className="space-y-1.5">
+      <section className="space-y-2.5 pt-3 border-t border-white/[0.08]">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-[#F5F7FA] flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-[#00C2CB]" />
+            <span>Szablony plansz Intro i Outro ({TITLE_CARD_TEMPLATES.length})</span>
+          </h3>
+        </div>
+        <div className="space-y-2">
           {TITLE_CARD_TEMPLATES.map((tpl) => (
             <div
               key={tpl.id}
-              className="p-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.08] space-y-2"
+              className="p-2.5 rounded-xl bg-[#0B0C0E] border border-white/[0.08] hover:border-white/[0.16] transition-colors space-y-2"
             >
+              {/* Visual Mini-Preview Card */}
+              <div
+                className="relative h-14 rounded-lg overflow-hidden border border-white/10 flex flex-col items-center justify-center px-3 text-center"
+                style={{ backgroundColor: tpl.backgroundColor }}
+              >
+                {tpl.templateStyle === 'neon_burst' && (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      background: `radial-gradient(circle, ${tpl.accentColor}30 0%, transparent 70%)`
+                    }}
+                  />
+                )}
+                {tpl.templateStyle === 'editorial_card' && (
+                  <span
+                    className="absolute left-2 top-2 bottom-2 w-1 rounded-full"
+                    style={{ backgroundColor: tpl.accentColor }}
+                  />
+                )}
+                {tpl.templateStyle === 'tiktok_hook' && (
+                  <span
+                    className="px-1.5 py-px rounded-full text-[8px] font-black uppercase text-[#07090D] mb-0.5"
+                    style={{ backgroundColor: tpl.accentColor }}
+                  >
+                    UWAGA
+                  </span>
+                )}
+                {tpl.templateStyle === 'cinema_bar' && (
+                  <span
+                    className="w-10 h-0.5 rounded-full mb-1"
+                    style={{ backgroundColor: tpl.accentColor }}
+                  />
+                )}
+                <span className="relative text-[11px] font-extrabold text-white truncate max-w-full leading-tight">
+                  {tpl.defaultIntroText}
+                </span>
+                {(tpl.templateStyle === 'split_accent' || tpl.templateStyle === 'neon_burst') && (
+                  <span
+                    className="w-12 h-0.5 rounded-full my-0.5"
+                    style={{ backgroundColor: tpl.accentColor }}
+                  />
+                )}
+                <span
+                  className="relative text-[9px] font-medium truncate max-w-full"
+                  style={{ color: tpl.templateStyle === 'tiktok_hook' ? '#E2E8F0' : tpl.accentColor }}
+                >
+                  {tpl.defaultIntroSubtitle}
+                </span>
+                <span className="absolute top-1 right-1 text-[9px] font-semibold px-1.5 py-px rounded bg-black/60 text-[#CBD5E1] border border-white/10">
+                  {tpl.tag}
+                </span>
+              </div>
+
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white truncate">{tpl.name}</p>
                 <p className="text-[10.5px] text-[#A9B3C1] truncate">{tpl.description}</p>

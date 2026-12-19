@@ -68,7 +68,10 @@ const KEN_BURNS_OPTIONS: Array<{ value: KenBurnsPreset; label: string }> = [
 
 const CARD_STYLE_OPTIONS: Array<{ value: CardTemplateStyle; label: string }> = [
   { value: 'cinema_bar', label: 'Kinowe linie' },
+  { value: 'tiktok_hook', label: 'TikTok Hook' },
+  { value: 'glass_badge', label: 'Szklana karta' },
   { value: 'editorial_card', label: 'Karta edytorska' },
+  { value: 'split_accent', label: 'Podzielona linia' },
   { value: 'neon_burst', label: 'Dynamiczny błysk' },
   { value: 'minimal', label: 'Minimalistyczna' }
 ];
@@ -950,6 +953,23 @@ export function ClipInspector({
                         {selectedItem.titleCard.duration.toFixed(1)}s
                       </span>
                     </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A9B3C1]">Kolor akcentu</span>
+                      <input
+                        type="color"
+                        value={selectedItem.titleCard.accentColor || '#00C2CB'}
+                        aria-label="Kolor akcentu planszy tytułowej"
+                        onChange={(e) =>
+                          onUpdateItem(selectedItem.id, {
+                            titleCard: {
+                              ...selectedItem.titleCard!,
+                              accentColor: e.target.value
+                            }
+                          })
+                        }
+                        className="w-8 h-6 rounded bg-transparent border border-white/15 cursor-pointer"
+                      />
+                    </div>
                     <input
                       type="range"
                       min={0.5}
@@ -1096,6 +1116,23 @@ export function ClipInspector({
                       <span className="font-mono tabular-nums text-white">
                         {selectedItem.outroCard.duration.toFixed(1)}s
                       </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A9B3C1]">Kolor akcentu</span>
+                      <input
+                        type="color"
+                        value={selectedItem.outroCard.accentColor || '#00C2CB'}
+                        aria-label="Kolor akcentu planszy końcowej"
+                        onChange={(e) =>
+                          onUpdateItem(selectedItem.id, {
+                            outroCard: {
+                              ...selectedItem.outroCard!,
+                              accentColor: e.target.value
+                            }
+                          })
+                        }
+                        className="w-8 h-6 rounded bg-transparent border border-white/15 cursor-pointer"
+                      />
                     </div>
                     <input
                       type="range"

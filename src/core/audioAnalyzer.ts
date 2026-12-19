@@ -145,3 +145,148 @@ export async function analyzeClipSilencesFromUrl(
     end: Number((sourceOffsetSec + range.end).toFixed(2))
   }));
 }
+
+/**
+ * Downsamples mono PCM samples into a compact normalized [0..1] amplitude peak envelope
+ * suitable for lightweight SVG waveform rendering on timeline clips and audio tracks.
+ */
+export function computeWaveformPeaksFromSamples(
+  samples: ArrayLike<number>,
+  binCount = 120
+): number[] {
+  const total = samples.length;
+  const targetBins = Math.max(8, Math.min(400, Math.floor(binCount) || 120));
+  if (!total) return [];
+
+  const raw = new Float32Array(targetBins);
+  let maxPeak = 0;
+
+  for (let b = 0; b < targetBins; b++) {
+    const start = Math.floor((b / targetBins) * total);
+    const end = Math.max(start + 1, Math.floor(((b + 1) / targetBins) * total));
+    let peak = 0;
+    for (let i = start; i < end && i < total; i++) {
+      const abs = Math.abs(samples[i] || 0);
+      if (abs > peak) peak = abs;
+    }
+    raw[b] = peak;
+    if (peak > maxPeak) maxPeak = peak;
+  }
+
+  if (maxPeak <= 1e-5) {
+    return Array.from({ length: targetBins }, () => 0.06);
+  }
+
+  const norm = Math.max(0.08, maxPeak);
+  const peaks: number[] = new Array(targetBins);
+  for (let b = 0; b < targetBins; b++) {
+    const normalized = Math.pow(Math.min(1, raw[b] / norm), 0.78);
+    peaks[b] = Math.round(Math.max(0.06, normalized) * 1000) / 1000;
+  }
+  return peaks;
+}
+
+/**
+ * Slices a source clip's full-duration waveform peak array to the trimmed [startRatio..endRatio]
+ * range and resamples cleanly for UI rendering.
+ */
+export function sliceWaveformPeaksForRange(
+  peaks: readonly number[],
+  startRatio: number,
+  endRatio: number,
+  outBins = 64
+): number[] {
+  if (!peaks.length) return [];
+  const target = Math.max(6, Math.min(240, Math.floor(outBins) || 64));
+  const clampedStart = Math.max(0, Math.min(0.99, Number.isFinite(startRatio) ? startRatio : 0));
+  const clampedEnd = Math.max(clampedStart + 0.01, Math.min(1, Number.isFinite(endRatio) ? endRatio : 1));
+  const startIdx = clampedStart * (peaks.length - 1);
+  const endIdx = clampedEnd * (peaks.length - 1);
+  const span = Math.max(0.001, endIdx - startIdx);
+
+  const out: number[] = new Array(target);
+  for (let i = 0; i < target; i++) {
+    const pos = startIdx + (i / Math.max(1, target - 1)) * span;
+    const lo = Math.floor(pos);
+    const hi = Math.min(peaks.length - 1, Math.ceil(pos));
+    const frac = pos - lo;
+    const val = (peaks[lo] ?? 0) * (1 - frac) + (peaks[hi] ?? 0) * frac;
+    out[i] = Math.round(Math.max(0.06, Math.min(1, val)) * 1000) / 1000;
+  }
+  return out;
+}
+
+export interface BpmBeatGrid {
+  bpm: number;
+  intervalSec: number;
+  beats: number[];
+  bars: number[];
+}
+
+/**
+ * Computes timeline beat and 4/4 bar timestamps for a given BPM, starting from track offset.
+ */
+export function computeBpmBeatMarkers(
+  bpm: number,
+  timelineDurationSec: number,
+  offsetSec = 0
+): BpmBeatGrid | null {
+  if (!Number.isFinite(bpm) || bpm < 40 || bpm > 240 || timelineDurationSec <= 0) {
+    return null;
+  }
+  const intervalSec = 60 / bpm;
+  const startAnchor = Math.max(0, Number.isFinite(offsetSec) ? offsetSec : 0);
+  const beats: number[] = [];
+  const bars: number[] = [];
+
+  const maxMarkers = 360;
+  let stepIndex = 0;
+  while (stepIndex < maxMarkers * 4) {
+    const t = startAnchor + stepIndex * intervalSec;
+    if (t > timelineDurationSec + 0.001) break;
+    const rounded = Math.round(t * 1000) / 1000;
+    if (stepIndex % 4 === 0) {
+      bars.push(rounded);
+    }
+    beats.push(rounded);
+    stepIndex++;
+  }
+
+  // Keep DOM lightweight on ultra-long songs by thinning minor beats when dense
+  const dense = beats.length > 220;
+  return {
+    bpm: Math.round(bpm),
+    intervalSec,
+    beats: dense ? bars : beats,
+    bars
+  };
+}
+
+const waveformCache = new Map<string, Promise<number[]>>();
+
+/**
+ * Extracts and caches normalized waveform peaks from a local blob/media URL without blocking UI.
+ */
+export function extractAudioWaveformPeaksFromUrl(
+  url: string,
+  binCount = 140
+): Promise<number[]> {
+  if (!url) return Promise.resolve([]);
+  const cacheKey = `${url}::${binCount}`;
+  const existing = waveformCache.get(cacheKey);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const { samples } = await decodeUrlToMonoSamples(url, 0, 180);
+      if (!samples.length) return [];
+      return computeWaveformPeaksFromSamples(samples, binCount);
+    } catch {
+      return [];
+    }
+  })();
+
+  waveformCache.set(cacheKey, task);
+  return task;
+}
+

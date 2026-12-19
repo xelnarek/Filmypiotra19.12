@@ -15,7 +15,8 @@ import {
   Blend,
   Wand2,
   Layers,
-  Zap
+  Zap,
+  Magnet
 } from 'lucide-react';
 import type {
   AspectRatioMode,
@@ -32,6 +33,8 @@ import {
   type SubtitleEditMode,
   type TimelineTrimEdge
 } from '../../core/timelineEngine';
+import { sliceWaveformPeaksForRange, type BpmBeatGrid } from '../../core/audioAnalyzer';
+import { getOrCreateSfxWavUrl } from '../../core/sfxLibrary';
 
 interface MontageTimelineProps {
   project: ProjectState;
@@ -99,6 +102,10 @@ interface MontageTimelineProps {
   isTrimmingItemId: string | null;
   activeOverlayId: string | null;
   activeSubtitleId: string | null;
+  waveformPeaksByUrl?: Record<string, number[]>;
+  bpmGrid?: BpmBeatGrid | null;
+  beatSnapEnabled?: boolean;
+  onToggleBeatSnap?: () => void;
 }
 
 export function MontageTimeline({
@@ -166,7 +173,11 @@ export function MontageTimeline({
   onSeekTime,
   isTrimmingItemId,
   activeOverlayId,
-  activeSubtitleId
+  activeSubtitleId,
+  waveformPeaksByUrl = {},
+  bpmGrid = null,
+  beatSnapEnabled = true,
+  onToggleBeatSnap
 }: MontageTimelineProps) {
   const playheadPct = displayDuration > 0 ? Math.min(100, (displayCurrentTime / displayDuration) * 100) : 0;
   const hasSelected = Boolean(selectedItemId);
@@ -270,6 +281,27 @@ export function MontageTimeline({
           <span className="hidden xl:inline text-[11px] font-mono tabular-nums text-[#7B8696] pl-1 whitespace-nowrap">
             {targetFps} FPS
           </span>
+
+          {bpmGrid && onToggleBeatSnap && (
+            <button
+              type="button"
+              onClick={onToggleBeatSnap}
+              aria-pressed={beatSnapEnabled}
+              title={
+                beatSnapEnabled
+                  ? `Przyciąganie do rytmu ${bpmGrid.bpm} BPM włączone`
+                  : `Przyciąganie do rytmu ${bpmGrid.bpm} BPM wyłączone`
+              }
+              className={`h-8 px-2 rounded-lg border text-[11px] font-mono tabular-nums flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                beatSnapEnabled
+                  ? 'bg-[#00C2CB]/15 border-[#00C2CB]/45 text-[#2DD4DF] font-semibold'
+                  : 'bg-[#0B0C0E] border-white/[0.1] text-[#8E99AA] hover:text-white'
+              }`}
+            >
+              <Magnet className="w-3 h-3 shrink-0" />
+              <span>{bpmGrid.bpm} BPM</span>
+            </button>
+          )}
         </div>
 
         {/* Segment Actions + Zoom */}
@@ -474,6 +506,20 @@ export function MontageTimeline({
                   <span className="w-px h-1.5 bg-white/20" />
                 </div>
               ))}
+              {bpmGrid &&
+                bpmGrid.beats.map((bt) => {
+                  const isBar = bpmGrid.bars.includes(bt);
+                  return (
+                    <div
+                      key={`ruler_bpm_${bt}`}
+                      aria-hidden="true"
+                      style={{ left: `${(bt / displayDuration) * 100}%` }}
+                      className={`absolute bottom-0 w-px pointer-events-none ${
+                        isBar ? 'h-2.5 bg-emerald-400/75' : 'h-1.5 bg-emerald-400/30'
+                      }`}
+                    />
+                  );
+                })}
               <div
                 className="absolute top-0 bottom-0 w-0.5 bg-[#00C2CB] pointer-events-none z-10"
                 style={{ left: `${playheadPct}%` }}
@@ -703,6 +749,46 @@ export function MontageTimeline({
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/30 to-black/62 pointer-events-none" />
 
+                      {clip?.type === 'video' &&
+                        clip.hasAudio &&
+                        !item.muted &&
+                        clip.objectUrl &&
+                        waveformPeaksByUrl[clip.objectUrl]?.length > 0 && (() => {
+                          const totalClipDur = Math.max(0.2, clip.duration || item.sourceEnd || 1);
+                          const startRatio = Math.max(0, Math.min(0.98, item.sourceStart / totalClipDur));
+                          const endRatio = Math.max(startRatio + 0.02, Math.min(1, item.sourceEnd / totalClipDur));
+                          const clipPeaks = sliceWaveformPeaksForRange(
+                            waveformPeaksByUrl[clip.objectUrl],
+                            startRatio,
+                            endRatio,
+                            44
+                          );
+                          return (
+                            <svg
+                              aria-hidden="true"
+                              viewBox={`0 0 ${clipPeaks.length} 24`}
+                              preserveAspectRatio="none"
+                              className="absolute bottom-0 inset-x-0 h-[42%] w-full pointer-events-none opacity-65"
+                            >
+                              {clipPeaks.map((amp, pIdx) => {
+                                const h = Math.max(2, amp * 22);
+                                return (
+                                  <rect
+                                    key={pIdx}
+                                    x={pIdx + 0.15}
+                                    y={24 - h}
+                                    width={0.7}
+                                    height={h}
+                                    rx={0.2}
+                                    fill="#2DD4DF"
+                                    fillOpacity={0.55}
+                                  />
+                                );
+                              })}
+                            </svg>
+                          );
+                        })()}
+
                       <div className="relative z-10 flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums">
                         <span className="text-white font-semibold flex items-center gap-1">
                           <span>#{idx + 1}</span>
@@ -759,6 +845,16 @@ export function MontageTimeline({
                 );
               })
             )}
+
+            {displayDuration > 0 && bpmGrid &&
+              bpmGrid.bars.map((bt) => (
+                <div
+                  key={`v1_bpm_${bt}`}
+                  aria-hidden="true"
+                  style={{ left: `${(bt / displayDuration) * 100}%` }}
+                  className="absolute top-0 bottom-0 w-px bg-emerald-400/20 pointer-events-none z-10"
+                />
+              ))}
 
             {displayDuration > 0 && (
               <div
@@ -919,7 +1015,7 @@ export function MontageTimeline({
                   >
                     <div
                       style={{ left: `${leftPct}%`, width: `max(${widthPct}%, 78px)` }}
-                      className={`absolute inset-y-0 rounded-md border ${
+                      className={`absolute inset-y-0 rounded-md border overflow-hidden ${
                         isVoice
                           ? 'bg-[#163644]/90 border-[#00C2CB]/45 text-cyan-100'
                           : isSfx
@@ -927,6 +1023,39 @@ export function MontageTimeline({
                             : 'bg-[#1B4332]/90 border-emerald-400/35 text-emerald-100'
                       } ${track.muted ? 'opacity-45' : ''}`}
                     >
+                      {!track.muted && (() => {
+                        const url = track.objectUrl || (track.sfxId ? getOrCreateSfxWavUrl(track.sfxId) : '');
+                        const peaks = url ? waveformPeaksByUrl[url] : undefined;
+                        if (!peaks || peaks.length === 0) return null;
+                        const srcDur = Math.max(0.2, track.sourceDuration || track.duration);
+                        const ratio = Math.max(0.05, Math.min(1, track.duration / srcDur));
+                        const trackPeaks = sliceWaveformPeaksForRange(peaks, 0, ratio, 56);
+                        const waveColor = isVoice ? '#2DD4DF' : isSfx ? '#C4B5FD' : '#34D399';
+                        return (
+                          <svg
+                            aria-hidden="true"
+                            viewBox={`0 0 ${trackPeaks.length} 24`}
+                            preserveAspectRatio="none"
+                            className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
+                          >
+                            {trackPeaks.map((amp, pIdx) => {
+                              const barH = Math.max(2, amp * 20);
+                              return (
+                                <rect
+                                  key={pIdx}
+                                  x={pIdx + 0.15}
+                                  y={(24 - barH) / 2}
+                                  width={0.68}
+                                  height={barH}
+                                  rx={0.2}
+                                  fill={waveColor}
+                                />
+                              );
+                            })}
+                          </svg>
+                        );
+                      })()}
+
                       <div
                         role="slider"
                         tabIndex={0}
@@ -940,7 +1069,7 @@ export function MontageTimeline({
                         onPointerCancel={(event) => onFinishAudio(event, false)}
                         onLostPointerCapture={(event) => onFinishAudio(event, false)}
                         onKeyDown={(event) => onNudgeAudio(event, track, 'move')}
-                        className="absolute inset-y-0 left-0 right-5 flex items-center gap-1.5 px-2 cursor-grab active:cursor-grabbing touch-none"
+                        className="relative z-10 h-full pr-5 flex items-center gap-1.5 px-2 cursor-grab active:cursor-grabbing touch-none"
                       >
                         {isVoice ? (
                           <Mic className="w-3.5 h-3.5 text-[#2DD4DF] shrink-0" />
@@ -949,7 +1078,9 @@ export function MontageTimeline({
                         ) : (
                           <Music className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
                         )}
-                        <span className="truncate text-[11px] font-medium">{track.name}</span>
+                        <span className="truncate text-[11px] font-medium drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                          {track.name}
+                        </span>
                       </div>
 
                       <div
@@ -974,6 +1105,21 @@ export function MontageTimeline({
                 );
               })
             )}
+
+            {displayDuration > 0 && bpmGrid &&
+              bpmGrid.beats.map((bt) => {
+                const isBar = bpmGrid.bars.includes(bt);
+                return (
+                  <div
+                    key={`audio_bpm_${bt}`}
+                    aria-hidden="true"
+                    style={{ left: `${(bt / timelineScaleDuration) * 100}%` }}
+                    className={`absolute top-0 bottom-0 w-px pointer-events-none z-10 ${
+                      isBar ? 'bg-emerald-400/35' : 'bg-emerald-400/15'
+                    }`}
+                  />
+                );
+              })}
 
             {displayDuration > 0 && (
               <div

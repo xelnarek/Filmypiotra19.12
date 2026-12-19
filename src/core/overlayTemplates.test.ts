@@ -1,18 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ANIMATED_SUBTITLE_PRESETS,
   LOWER_THIRD_PRESETS,
   STICKER_PRESETS,
   TITLE_CARD_TEMPLATES,
   computeCardAnimationState,
   computeOverlayVisualState,
+  computeSubtitleAnimationState,
   createCardOverlayFromTemplate
 } from './overlayTemplates';
 
-test('TITLE_CARD_TEMPLATES, LOWER_THIRD_PRESETS, and STICKER_PRESETS expose complete presets', () => {
-  assert.equal(TITLE_CARD_TEMPLATES.length, 4);
+test('TITLE_CARD_TEMPLATES, ANIMATED_SUBTITLE_PRESETS, LOWER_THIRD_PRESETS, and STICKER_PRESETS expose complete presets', () => {
+  assert.equal(TITLE_CARD_TEMPLATES.length, 7);
+  assert.equal(ANIMATED_SUBTITLE_PRESETS.length, 6);
   assert.equal(LOWER_THIRD_PRESETS.length, 3);
   assert.equal(STICKER_PRESETS.length, 6);
+  assert.ok(TITLE_CARD_TEMPLATES.some((t) => t.templateStyle === 'tiktok_hook'));
+  assert.ok(TITLE_CARD_TEMPLATES.some((t) => t.templateStyle === 'glass_badge'));
+  assert.ok(TITLE_CARD_TEMPLATES.some((t) => t.templateStyle === 'split_accent'));
 });
 
 test('computeCardAnimationState handles typewriter progress, slide_up, pop_scale, zoom_fade, and exit fade', () => {
@@ -53,6 +59,39 @@ test('computeCardAnimationState handles typewriter progress, slide_up, pop_scale
   assert.ok(exitEnd.opacity < 0.25);
 });
 
+test('computeSubtitleAnimationState computes pop_scale, slide_up, typewriter, and steady none state', () => {
+  const steady = computeSubtitleAnimationState(
+    { text: 'Cześć', animation: 'none', duration: 3 },
+    0.01
+  );
+  assert.deepEqual(steady, {
+    opacity: 1,
+    translateYPct: 0,
+    scale: 1,
+    visibleCharsCount: 5
+  });
+
+  const popStart = computeSubtitleAnimationState(
+    { text: 'Viral Hook', animation: 'pop_scale', duration: 2.4 },
+    0.03
+  );
+  assert.ok(popStart.scale < 1);
+  assert.ok(popStart.opacity > 0 && popStart.opacity < 1);
+
+  const slideMid = computeSubtitleAnimationState(
+    { text: 'Slide', animation: 'slide_up', duration: 2.4 },
+    1.2
+  );
+  assert.equal(slideMid.translateYPct, 0);
+  assert.equal(slideMid.opacity, 1);
+
+  const typeEarly = computeSubtitleAnimationState(
+    { text: 'Notatka z kadru', animation: 'typewriter', duration: 2.5 },
+    0.25
+  );
+  assert.ok(typeEarly.visibleCharsCount >= 1 && typeEarly.visibleCharsCount < 'Notatka z kadru'.length);
+});
+
 test('computeOverlayVisualState computes entrance/exit motion and honors none mode', () => {
   const steady = computeOverlayVisualState(
     { opacity: 0.75, animation: 'none', duration: 3 },
@@ -76,7 +115,7 @@ test('computeOverlayVisualState computes entrance/exit motion and honors none mo
 });
 
 test('createCardOverlayFromTemplate applies preset styles for intro and outro with optional overrides', () => {
-  const tpl = TITLE_CARD_TEMPLATES[0];
+  const tpl = TITLE_CARD_TEMPLATES[1];
   const intro = createCardOverlayFromTemplate(tpl, 'intro');
   assert.equal(intro.enabled, true);
   assert.equal(intro.templateStyle, tpl.templateStyle);

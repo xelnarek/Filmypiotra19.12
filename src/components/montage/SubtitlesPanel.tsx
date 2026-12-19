@@ -18,7 +18,8 @@ import type {
   ProjectState,
   SubtitleEngineMode,
   SubtitleStyle,
-  TextLayer
+  TextLayer,
+  TitleEntranceStyle
 } from '../../types/project';
 import {
   exportSubtitlesToSrt,
@@ -28,6 +29,10 @@ import {
   parseSrtToTextLayers,
   slugifyFileName
 } from '../../core/timelineEngine';
+import {
+  ANIMATED_SUBTITLE_PRESETS,
+  type AnimatedSubtitlePreset
+} from '../../core/overlayTemplates';
 import {
   buildSubtitleLayersFromTranscription,
   extractTimelineSpeechPcmWindows,
@@ -111,6 +116,7 @@ export function SubtitlesPanel({
   const [newText, setNewText] = useState('');
   const [newDuration, setNewDuration] = useState('3.0');
   const [newStyle, setNewStyle] = useState<SubtitleStyle>('cinematic');
+  const [newAnimation, setNewAnimation] = useState<TitleEntranceStyle>('fade_in');
   const [newPositionY, setNewPositionY] = useState<number>(0.85);
   const [newFontSize, setNewFontSize] = useState<number>(22);
   const [engineMode, setEngineMode] = useState<SubtitleEngineMode>(readStoredEngineMode);
@@ -187,6 +193,7 @@ export function SubtitlesPanel({
       id: `txt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       text: trimmed,
       style: newStyle,
+      animation: newAnimation,
       timelineStart: Number(currentTime.toFixed(2)),
       duration: Number(dur.toFixed(2)),
       positionY: newPositionY,
@@ -223,20 +230,39 @@ export function SubtitlesPanel({
     );
   };
 
-  const handleApplyStyleToAll = () => {
+  const handleApplyStyleToAll = (override?: AnimatedSubtitlePreset) => {
     if (project.textLayers.length === 0) return;
-    const palette = getSubtitleStylePalette(newStyle);
+    const targetStyle = override ? override.style : newStyle;
+    const targetAnim = override ? override.animation : newAnimation;
+    const targetPosY = override ? override.positionY : newPositionY;
+    const targetFontSize = override ? override.fontSize : newFontSize;
+    const palette = getSubtitleStylePalette(targetStyle);
     onSaveTextLayers(
       project.textLayers.map((l) => ({
         ...l,
-        style: newStyle,
-        positionY: newPositionY,
-        fontSize: newFontSize,
+        style: targetStyle,
+        animation: targetAnim,
+        positionY: targetPosY,
+        fontSize: targetFontSize,
         color: palette.textColor,
         backgroundColor: palette.backgroundColor
       }))
     );
-    toast.showSuccess(`Zastosowano styl, rozmiar i pozycję do wszystkich napisów (${project.textLayers.length}).`);
+    toast.showSuccess(
+      `Zastosowano szablon, animację i rozmiar do wszystkich napisów (${project.textLayers.length}).`
+    );
+  };
+
+  const handleSelectSubtitlePreset = (preset: AnimatedSubtitlePreset) => {
+    setNewStyle(preset.style);
+    setNewAnimation(preset.animation);
+    setNewFontSize(preset.fontSize);
+    setNewPositionY(preset.positionY);
+    if (project.textLayers.length > 0) {
+      handleApplyStyleToAll(preset);
+    } else {
+      toast.showInfo(`Wybrano szablon „${preset.name}”.`);
+    }
   };
 
   const handleDeleteLayer = (id: string) => {
@@ -287,7 +313,7 @@ export function SubtitlesPanel({
           Math.max(getTotalTimelineDuration(project.timelineItems), totalDurationSec),
           newStyle,
           { positionY: newPositionY, fontSize: newFontSize }
-        );
+        ).map((l) => ({ ...l, animation: newAnimation }));
         onSaveTextLayers(mergeGeneratedSubtitleLayers(project.textLayers, generated));
         toast.showSuccess(`Wygenerowano ${generated.length} zsynchronizowanych napisów PL (Gemini).`);
         return;
@@ -346,7 +372,7 @@ export function SubtitlesPanel({
         Math.max(getTotalTimelineDuration(project.timelineItems), totalDurationSec),
         newStyle,
         { positionY: newPositionY, fontSize: newFontSize }
-      );
+      ).map((l) => ({ ...l, animation: newAnimation }));
 
       if (generated.length === 0) {
         toast.showInfo('Nie udało się zbudować napisów z rozpoznanej mowy.');
@@ -591,37 +617,63 @@ export function SubtitlesPanel({
         </div>
       </section>
 
-      {/* Style, Size, Position & Manual add */}
+      {/* Style, Animation Library & Manual add */}
       <section className="space-y-2.5 pt-3 border-t border-white/[0.08]">
         <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-[#F5F7FA]">Wygląd i nowy napis</span>
+          <span className="font-semibold text-[#F5F7FA]">Biblioteka animowanych napisów</span>
           <span className="font-mono tabular-nums text-[11px] text-[#00C2CB]">
             {formatTimeSimple(currentTime)}
           </span>
         </div>
 
-        <div className="flex flex-wrap gap-1.5 pb-1">
-          {[
-            { id: 'tiktok_bounce', label: '⚡ TikTok Bounce', bg: 'bg-[#FFE600]/15 text-[#FFE600] border-[#FFE600]/40' },
-            { id: 'reel_glow', label: '✨ Reels Glow', bg: 'bg-[#00F0FF]/15 text-[#00F0FF] border-[#00F0FF]/40' },
-            { id: 'youtube_block', label: '🟨 Shorts Block', bg: 'bg-[#FFD600]/20 text-[#FFD600] border-[#FFD600]/50' },
-            { id: 'karaoke', label: '🎤 Karaoke', bg: 'bg-[#00C2CB]/15 text-[#00C2CB] border-[#00C2CB]/40' },
-            { id: 'cinematic', label: '🎬 Kinowy', bg: 'bg-white/10 text-white border-white/20' },
-            { id: 'minimal', label: 'Clean', bg: 'bg-white/5 text-slate-300 border-white/10' }
-          ].map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setNewStyle(item.id as SubtitleStyle)}
-              className={`text-[10px] font-semibold px-2 py-1 rounded-md border transition-all cursor-pointer ${
-                newStyle === item.id
-                  ? `${item.bg} ring-1 ring-white/30 scale-102`
-                  : 'bg-[#0B0C0E] text-[#A9B3C1] border-white/[0.08] hover:text-white hover:border-white/20'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        {/* Visual Animated Presets Gallery */}
+        <div className="grid grid-cols-2 gap-1.5 pb-1">
+          {ANIMATED_SUBTITLE_PRESETS.map((preset) => {
+            const isSelected = newStyle === preset.style && newAnimation === preset.animation;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => handleSelectSubtitlePreset(preset)}
+                className={`p-2 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
+                  isSelected
+                    ? 'bg-[#00C2CB]/14 border-[#00C2CB] ring-1 ring-[#00C2CB]/35'
+                    : 'bg-[#0B0C0E] border-white/[0.08] hover:border-white/25'
+                }`}
+              >
+                <div className="h-8 rounded-md bg-[#12151B] border border-white/[0.06] flex items-center justify-center px-1.5 overflow-hidden">
+                  <span
+                    className={`text-[10.5px] font-extrabold truncate ${
+                      preset.style === 'youtube_block'
+                        ? 'bg-[#FFD600] text-black px-1.5 py-px rounded'
+                        : preset.style === 'cinematic'
+                          ? 'bg-black/75 text-white px-2 py-0.5 rounded-full border border-white/15'
+                          : ''
+                    }`}
+                    style={
+                      preset.style !== 'youtube_block' && preset.style !== 'cinematic'
+                        ? {
+                            color: preset.accentColor,
+                            textShadow:
+                              preset.style === 'reel_glow'
+                                ? `0 0 8px ${preset.accentColor}`
+                                : '0 1px 3px rgba(0,0,0,0.9)'
+                          }
+                        : undefined
+                    }
+                  >
+                    {preset.sampleText}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-white truncate leading-tight">
+                    {preset.name}
+                  </p>
+                  <p className="text-[9.5px] text-[#8E99AA] truncate">{preset.badge}</p>
+                </div>
+              </button>
+            );
+          })}
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -639,33 +691,51 @@ export function SubtitlesPanel({
             <option value="standard">Klasyczny</option>
             <option value="minimal">Minimalny (bez tła)</option>
           </select>
-          <input
-            type="number"
-            step="0.5"
-            min="0.4"
-            max="3600"
-            value={newDuration}
-            onChange={(e) => setNewDuration(e.target.value)}
-            aria-label="Czas trwania w sekundach"
-            className="h-10 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs font-mono tabular-nums text-white focus:border-[#00C2CB] focus:outline-none"
-          />
+          <select
+            value={newAnimation}
+            onChange={(e) => setNewAnimation(e.target.value as TitleEntranceStyle)}
+            aria-label="Animacja wejścia napisów"
+            className="toolbar-select h-10 px-2 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs text-white focus:border-[#00C2CB] focus:outline-none"
+          >
+            <option value="pop_scale">Animacja: Pop (sprężysta)</option>
+            <option value="slide_up">Animacja: Wysunięcie</option>
+            <option value="fade_in">Animacja: Płynne wejście</option>
+            <option value="zoom_fade">Animacja: Najazd Zoom</option>
+            <option value="typewriter">Animacja: Maszynopis</option>
+            <option value="none">Bez animacji wejścia</option>
+          </select>
         </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[#A9B3C1]">Rozmiar czcionki</span>
-            <span className="font-mono tabular-nums text-white">{newFontSize} px</span>
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#A9B3C1]">Rozmiar</span>
+              <span className="font-mono tabular-nums text-white">{newFontSize} px</span>
+            </div>
+            <input
+              type="range"
+              min={12}
+              max={72}
+              step={1}
+              value={newFontSize}
+              aria-label="Rozmiar czcionki napisów"
+              onChange={(e) => setNewFontSize(parseInt(e.target.value, 10))}
+              className="w-full cursor-pointer"
+            />
           </div>
-          <input
-            type="range"
-            min={12}
-            max={72}
-            step={1}
-            value={newFontSize}
-            aria-label="Rozmiar czcionki napisów"
-            onChange={(e) => setNewFontSize(parseInt(e.target.value, 10))}
-            className="w-full cursor-pointer"
-          />
+          <div className="space-y-1">
+            <span className="text-[11px] text-[#A9B3C1] block">Czas (s)</span>
+            <input
+              type="number"
+              step="0.5"
+              min="0.4"
+              max="3600"
+              value={newDuration}
+              onChange={(e) => setNewDuration(e.target.value)}
+              aria-label="Czas trwania w sekundach"
+              className="w-full h-9 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/[0.12] text-xs font-mono tabular-nums text-white focus:border-[#00C2CB] focus:outline-none"
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1">
@@ -692,11 +762,11 @@ export function SubtitlesPanel({
         {sortedLayers.length > 0 && (
           <button
             type="button"
-            onClick={handleApplyStyleToAll}
+            onClick={() => handleApplyStyleToAll()}
             className="w-full min-h-[38px] rounded-lg bg-[#00C2CB]/12 hover:bg-[#00C2CB]/22 border border-[#00C2CB]/35 text-[#2DD4DF] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
           >
             <CheckCheck className="w-3.5 h-3.5" />
-            <span>Zastosuj styl i rozmiar do wszystkich ({sortedLayers.length})</span>
+            <span>Zastosuj styl i animację do wszystkich ({sortedLayers.length})</span>
           </button>
         )}
 
@@ -772,7 +842,7 @@ export function SubtitlesPanel({
                   onChange={(e) => handleUpdateLayer(layer.id, { text: e.target.value })}
                   className="w-full bg-[#0B0C0E] border border-white/[0.1] rounded-md px-2 py-1.5 text-xs text-white focus:border-[#00C2CB] focus:outline-none"
                 />
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   <select
                     value={layer.style}
                     onChange={(e) =>
@@ -788,6 +858,23 @@ export function SubtitlesPanel({
                     <option value="cinematic">Kinowy</option>
                     <option value="standard">Klasyczny</option>
                     <option value="minimal">Minimalny</option>
+                  </select>
+                  <select
+                    value={layer.animation || 'none'}
+                    onChange={(e) =>
+                      handleUpdateLayer(layer.id, {
+                        animation: e.target.value as TitleEntranceStyle
+                      })
+                    }
+                    aria-label="Animacja tego napisu"
+                    className="toolbar-select h-9 px-1.5 rounded-md bg-[#0B0C0E] border border-white/[0.08] text-[11px] text-[#F5F7FA] focus:border-[#00C2CB] focus:outline-none"
+                  >
+                    <option value="none">Bez animacji</option>
+                    <option value="pop_scale">Pop (skala)</option>
+                    <option value="slide_up">Wysunięcie</option>
+                    <option value="fade_in">Płynne wejście</option>
+                    <option value="zoom_fade">Najazd Zoom</option>
+                    <option value="typewriter">Maszynopis</option>
                   </select>
                   <input
                     type="number"

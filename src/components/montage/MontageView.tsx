@@ -34,6 +34,11 @@ import {
   createCardOverlayFromTemplate,
   type TitleCardTemplatePreset
 } from '../../core/overlayTemplates';
+import {
+  computeBpmBeatMarkers,
+  extractAudioWaveformPeaksFromUrl
+} from '../../core/audioAnalyzer';
+import { getOrCreateSfxWavUrl } from '../../core/sfxLibrary';
 import { MontagePreviewStage } from './MontagePreviewStage';
 import { MontageTimeline } from './MontageTimeline';
 import { ResourceBrowser, type ResourcePanelTab } from './ResourceBrowser';
@@ -230,6 +235,9 @@ export function MontageView({
   const lastUiTickRef = useRef<number>(0);
   const playbackTimeRef = useRef(0);
   const lastLoadedSrcRef = useRef<string>('');
+  const [waveformPeaksByUrl, setWaveformPeaksByUrl] = useState<Record<string, number[]>>({});
+  const waveformPendingRef = useRef<Set<string>>(new Set());
+  const [beatSnapEnabled, setBeatSnapEnabled] = useState(true);
 
   useEffect(() => {
     setVolume(project.settings.previewVolume ?? 0.9);
@@ -313,13 +321,65 @@ export function MontageView({
     [displayOverlays, currentTime]
   );
 
+  const activeBpmTrack = useMemo(
+    () =>
+      displayAudioTracks.find((t) => !t.muted && t.trackType === 'music' && (t.bpm || 0) > 0) ||
+      displayAudioTracks.find((t) => !t.muted && (t.bpm || 0) > 0) ||
+      null,
+    [displayAudioTracks]
+  );
+
+  const bpmGrid = useMemo(
+    () =>
+      activeBpmTrack?.bpm && displayDuration > 0
+        ? computeBpmBeatMarkers(activeBpmTrack.bpm, displayDuration, activeBpmTrack.timelineStart)
+        : null,
+    [activeBpmTrack?.bpm, activeBpmTrack?.timelineStart, displayDuration]
+  );
+
+  // Extract normalized waveform peaks non-blockingly for unmuted video audio & timeline audio tracks
+  useEffect(() => {
+    const urls = new Set<string>();
+    for (const item of project.timelineItems) {
+      const clip = clipMap.get(item.clipId);
+      if (clip?.type === 'video' && clip.hasAudio && clip.objectUrl) {
+        urls.add(clip.objectUrl);
+      }
+    }
+    for (const track of project.audioTracks) {
+      const url = track.objectUrl || (track.sfxId ? getOrCreateSfxWavUrl(track.sfxId) : '');
+      if (url) urls.add(url);
+    }
+
+    let cancelled = false;
+    urls.forEach((url) => {
+      if (waveformPeaksByUrl[url] || waveformPendingRef.current.has(url)) return;
+      waveformPendingRef.current.add(url);
+      void extractAudioWaveformPeaksFromUrl(url, 120)
+        .then((peaks) => {
+          if (cancelled || peaks.length === 0) return;
+          setWaveformPeaksByUrl((prev) => (prev[url] ? prev : { ...prev, [url]: peaks }));
+        })
+        .finally(() => {
+          waveformPendingRef.current.delete(url);
+        });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [project.timelineItems, project.audioTracks, clipMap, waveformPeaksByUrl]);
+
   const snapTargets = useMemo(() => {
     const pts = [0];
     sortedItems.forEach((it) => {
       pts.push(it.timelineStart, it.timelineStart + it.duration);
     });
+    if (beatSnapEnabled && bpmGrid) {
+      bpmGrid.beats.forEach((bt) => pts.push(bt));
+    }
     return pts;
-  }, [sortedItems]);
+  }, [sortedItems, beatSnapEnabled, bpmGrid]);
 
   const activeItem = useMemo(() => {
     if (sortedItems.length === 0) return undefined;
@@ -531,9 +591,21 @@ export function MontageView({
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable) return;
 
-      if (e.code === 'Space') {
+      if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (totalDuration > 0) setIsPlaying((p) => !p);
+      } else if (e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        handleSeek(currentTime - (e.shiftKey ? 3 : 1));
+      } else if (e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        handleSeek(currentTime + (e.shiftKey ? 3 : 1));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        handleSeek(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        handleSeek(totalDuration);
       } else if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         handleSplitAtPlayhead();
@@ -562,16 +634,19 @@ export function MontageView({
         }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        handleSeek(currentTime - (e.shiftKey ? 1 : 1 / 30));
+        const fps = project.settings.targetFps || 30;
+        handleSeek(currentTime - (e.shiftKey ? 1 : 1 / fps));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        handleSeek(currentTime + (e.shiftKey ? 1 : 1 / 30));
+        const fps = project.settings.targetFps || 30;
+        handleSeek(currentTime + (e.shiftKey ? 1 : 1 / fps));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
     totalDuration,
+    project.settings.targetFps,
     selectedItemId,
     selectedOverlayId,
     currentTime,
@@ -1065,6 +1140,10 @@ export function MontageView({
       isTrimmingItemId={trimDragRef.current?.item.id || null}
       activeOverlayId={overlayDragRef.current?.overlay.id || overlayPreview?.overlayId || null}
       activeSubtitleId={subtitleDragRef.current?.layer.id || subtitlePreview?.layerId || null}
+      waveformPeaksByUrl={waveformPeaksByUrl}
+      bpmGrid={bpmGrid}
+      beatSnapEnabled={beatSnapEnabled}
+      onToggleBeatSnap={() => setBeatSnapEnabled((v) => !v)}
     />
   );
 

@@ -17,7 +17,8 @@ import {
   UploadCloud,
   Camera,
   Image as ImageIcon,
-  RefreshCw
+  RefreshCw,
+  Zap
 } from 'lucide-react';
 import type {
   CloudExportRecord,
@@ -37,8 +38,10 @@ import {
 } from '../../core/timelineEngine';
 import {
   detectPreferredExportFormat,
+  isWebCodecsEnvironmentAvailable,
   renderProjectToVideo,
-  renderProjectThumbnailToBlob
+  renderProjectThumbnailToBlob,
+  type ExportEnginePreference
 } from '../../core/videoExporter';
 import {
   DriveApiError,
@@ -169,8 +172,10 @@ export function ExportView({
         (!preset.aspectRatio || preset.aspectRatio === project.settings.aspectRatio)
     )?.id ?? null;
 
+  const webCodecsReady = useMemo(() => isWebCodecsEnvironmentAvailable(), []);
   const preferredFormat = useMemo(() => detectPreferredExportFormat(true), []);
 
+  const [enginePreference, setEnginePreference] = useState<ExportEnginePreference>('auto');
   const [includeSubtitles, setIncludeSubtitles] = useState(true);
   const [includeLetterbox, setIncludeLetterbox] = useState(project.settings.letterbox !== 'none');
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -439,6 +444,7 @@ export function ExportView({
         quality,
         includeSubtitles,
         includeLetterbox,
+        enginePreference,
         signal: controller.signal,
         onProgress: (pct, label) => {
           setProgressPct(pct);
@@ -477,10 +483,14 @@ export function ExportView({
         await handleUploadExportItemToDrive(record, tokenForDrive);
       } else {
         void persistCloudRecord(record);
+        const engineLabel =
+          result.engineUsed === 'webcodecs' ? ' (WebCodecs MP4 offline)' : '';
         if (result.warnings.length === 0) {
-          toast.showSuccess(`Wyeksportowano plik ${fileName} (${formatSize(result.blob.size)}).`);
+          toast.showSuccess(
+            `Wyeksportowano plik ${fileName} (${formatSize(result.blob.size)})${engineLabel}.`
+          );
         } else {
-          toast.showInfo(`Zapisano ${fileName}, ale sprawdź komunikat o dźwięku.`);
+          toast.showInfo(`Zapisano ${fileName}${engineLabel}, ale sprawdź komunikat o dźwięku.`);
         }
       }
     } catch (err: unknown) {
@@ -615,8 +625,15 @@ export function ExportView({
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-white">Profil eksportu</h2>
-            <span className="text-[11px] font-mono tabular-nums text-[#2DD4DF]">
-              Kodek przeglądarki: {preferredFormat.label}
+            <span className="text-[11px] font-mono tabular-nums text-[#2DD4DF] flex items-center gap-1.5">
+              {webCodecsReady && enginePreference !== 'mediarecorder_realtime' ? (
+                <>
+                  <Zap className="w-3.5 h-3.5 text-[#00C2CB]" />
+                  <span>WebCodecs MP4 (Offline H.264/AAC)</span>
+                </>
+              ) : (
+                <span>Kodek przeglądarki: {preferredFormat.label}</span>
+              )}
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
@@ -732,6 +749,30 @@ export function ExportView({
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <label htmlFor="exp-engine" className="text-[#A9B3C1] font-medium block">
+                  Silnik renderowania wideo
+                </label>
+                <select
+                  id="exp-engine"
+                  value={enginePreference}
+                  onChange={(e) => setEnginePreference(e.target.value as ExportEnginePreference)}
+                  className="w-full h-10 px-3 rounded-lg bg-[#0B0C0E] border border-white/[0.1] text-white focus:border-[#00C2CB] focus:outline-none"
+                >
+                  <option value="auto">
+                    {webCodecsReady
+                      ? 'Automatyczny (Szybki Offline WebCodecs MP4)'
+                      : 'Automatyczny (MediaRecorder)'}
+                  </option>
+                  {webCodecsReady && (
+                    <option value="webcodecs_offline">Tylko WebCodecs MP4 (H.264 + AAC offline)</option>
+                  )}
+                  <option value="mediarecorder_realtime">
+                    Tryb zgodności (MediaRecorder czasu rzeczywistego)
+                  </option>
+                </select>
+              </div>
+
               <div className="flex flex-col justify-end">
                 <label className="flex items-center gap-2.5 cursor-pointer text-[#F5F7FA] min-h-[40px]">
                   <input
@@ -802,7 +843,10 @@ export function ExportView({
                 </div>
                 <div className="flex flex-col sm:items-end gap-0.5 shrink-0">
                   <span className="text-[11px] font-mono tabular-nums text-[#A9B3C1]">
-                    Szacowany rozmiar: ~{estimatedMb.toFixed(1)} MB · czas: ~{formatTimeSimple(totalDuration)}
+                    Szacowany rozmiar: ~{estimatedMb.toFixed(1)} MB ·{' '}
+                    {webCodecsReady && enginePreference !== 'mediarecorder_realtime'
+                      ? 'tryb: Offline szybciej niż czas filmu'
+                      : `czas: ~${formatTimeSimple(totalDuration)}`}
                   </span>
                   {driveUser?.email && driveToken && (
                     <p className="text-[11px] text-[#22C55E] flex items-center gap-1.5">

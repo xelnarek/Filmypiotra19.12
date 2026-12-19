@@ -30,7 +30,8 @@ import {
 import {
   STICKER_PRESETS,
   computeCardAnimationState,
-  computeOverlayVisualState
+  computeOverlayVisualState,
+  computeSubtitleAnimationState
 } from '../../core/overlayTemplates';
 
 interface MontagePreviewStageProps {
@@ -725,12 +726,12 @@ export function MontagePreviewStage({
                       opacity: anim.opacity
                     }}
                   >
-                    {cardStyle === 'neon_burst' && (
+                    {(cardStyle === 'neon_burst' || cardStyle === 'tiktok_hook') && (
                       <div
                         aria-hidden="true"
                         className="absolute inset-0 pointer-events-none"
                         style={{
-                          background: `radial-gradient(circle, ${accent}33 0%, transparent 65%)`
+                          background: `radial-gradient(circle, ${accent}${cardStyle === 'tiktok_hook' ? '26' : '33'} 0%, transparent 65%)`
                         }}
                       />
                     )}
@@ -738,13 +739,32 @@ export function MontagePreviewStage({
                       className={`relative flex flex-col items-center max-w-[85%] ${
                         cardStyle === 'editorial_card'
                           ? 'px-6 py-4 rounded-xl bg-[#0F1219]/90 border border-white/15 border-l-4'
-                          : ''
+                          : cardStyle === 'glass_badge'
+                            ? 'px-6 py-5 rounded-3xl bg-[#121926]/78 backdrop-blur-md border border-white/25 shadow-[0_14px_34px_rgba(0,0,0,0.45)]'
+                            : ''
                       }`}
                       style={{
                         borderLeftColor: cardStyle === 'editorial_card' ? accent : undefined,
                         transform: `translateY(${anim.translateYPct}%) scale(${anim.scale})`
                       }}
                     >
+                      {cardStyle === 'glass_badge' && (
+                        <div
+                          className="h-1 mb-3 rounded-full"
+                          style={{
+                            width: `${Math.round(anim.accentLineProgress * 56)}px`,
+                            backgroundColor: accent
+                          }}
+                        />
+                      )}
+                      {cardStyle === 'tiktok_hook' && (
+                        <span
+                          className="px-2.5 py-0.5 mb-2.5 rounded-full text-[10px] font-black tracking-wider uppercase text-[#07090D]"
+                          style={{ backgroundColor: accent }}
+                        >
+                          UWAGA
+                        </span>
+                      )}
                       {cardStyle === 'cinema_bar' && (
                         <div
                           className="h-0.5 mb-3 rounded-full"
@@ -754,14 +774,22 @@ export function MontagePreviewStage({
                           }}
                         />
                       )}
-                      <p className="font-display text-xl sm:text-3xl font-extrabold text-white tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)]">
+                      <p
+                        className={`font-display text-xl sm:text-3xl font-extrabold text-white tracking-tight ${
+                          cardStyle === 'tiktok_hook'
+                            ? '[text-shadow:_-2px_-2px_0_#000,_2px_-2px_0_#000,_-2px_2px_0_#000,_2px_2px_0_#000]'
+                            : 'drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)]'
+                        }`}
+                      >
                         {visibleText}
                       </p>
-                      {(cardStyle === 'neon_burst' || cardStyle === 'minimal') && (
+                      {(cardStyle === 'neon_burst' ||
+                        cardStyle === 'minimal' ||
+                        cardStyle === 'split_accent') && (
                         <div
                           className="h-0.5 mt-2 rounded-full"
                           style={{
-                            width: `${Math.round(anim.accentLineProgress * 96)}px`,
+                            width: `${Math.round(anim.accentLineProgress * (cardStyle === 'split_accent' ? 148 : 96))}px`,
                             backgroundColor: accent
                           }}
                         />
@@ -769,7 +797,7 @@ export function MontagePreviewStage({
                       {card.subtitle && (
                         <p
                           className="mt-2 text-xs sm:text-sm font-semibold"
-                          style={{ color: accent }}
+                          style={{ color: cardStyle === 'tiktok_hook' ? '#F8FAFC' : accent }}
                         >
                           {card.subtitle}
                         </p>
@@ -798,10 +826,21 @@ export function MontagePreviewStage({
             {activeSubs.map((sub) => {
               const palette = getSubtitleStylePalette(sub.style, sub.color, sub.backgroundColor);
               const sizeRatio = Math.max(0.6, Math.min(2.2, (sub.fontSize || 22) / 22));
-              const lines = wrapSubtitleLines(sub.text, aspectMode === '9:16' ? 24 : 40);
+              const isWordSynced = isWordSyncedSubtitleStyle(sub.style);
+              const rawSubElapsed = Math.max(0, currentTime - sub.timelineStart);
+              const previewSubElapsed =
+                !isPlaying && rawSubElapsed < 0.08
+                  ? Math.min(0.45, sub.duration * 0.4)
+                  : rawSubElapsed;
+              const subAnim = computeSubtitleAnimationState(sub, previewSubElapsed);
+              const effectiveSubText =
+                sub.animation === 'typewriter' && !isWordSynced
+                  ? sub.text.slice(0, subAnim.visibleCharsCount) +
+                    (subAnim.visibleCharsCount < sub.text.length ? '|' : '')
+                  : sub.text;
+              const lines = wrapSubtitleLines(effectiveSubText, aspectMode === '9:16' ? 24 : 40);
               const livePosY = subDrag && subDrag.subId === sub.id ? subDrag.posY : sub.positionY;
               const canDragSub = Boolean(onUpdateSubtitlePosition);
-              const isWordSynced = isWordSyncedSubtitleStyle(sub.style);
               const activeWordIdx = isWordSynced
                 ? computeKaraokeWordIndexForLayer(sub, currentTime)
                 : -1;
@@ -810,7 +849,10 @@ export function MontagePreviewStage({
               return (
                 <div
                   key={sub.id}
-                  style={{ top: `${livePosY * 100}%` }}
+                  style={{
+                    top: `${livePosY * 100}%`,
+                    opacity: subAnim.opacity
+                  }}
                   className="absolute inset-x-4 -translate-y-1/2 z-40 flex justify-center pointer-events-none"
                 >
                   <div
@@ -871,7 +913,11 @@ export function MontagePreviewStage({
                       color: palette.textColor,
                       backgroundColor: palette.backgroundColor,
                       textShadow: palette.textShadow,
-                      border: palette.borderColor ? `1px solid ${palette.borderColor}` : 'none'
+                      border: palette.borderColor ? `1px solid ${palette.borderColor}` : 'none',
+                      transform:
+                        subAnim.translateYPct !== 0 || subAnim.scale !== 1
+                          ? `translateY(${subAnim.translateYPct}%) scale(${subAnim.scale})`
+                          : undefined
                     }}
                   >
                     {isWordSynced

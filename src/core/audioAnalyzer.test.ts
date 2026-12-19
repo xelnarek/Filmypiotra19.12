@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMonoAnalysisSamples, type AudioAnalysisBufferSource } from './audioAnalyzer';
+import {
+  computeBpmBeatMarkers,
+  computeWaveformPeaksFromSamples,
+  createMonoAnalysisSamples,
+  sliceWaveformPeaksForRange,
+  type AudioAnalysisBufferSource
+} from './audioAnalyzer';
 
 function fakeBuffer(
   channels: Float32Array[],
@@ -59,4 +65,29 @@ test('audio analysis caps its working sample rate and returns an empty buffer fo
 
   const empty = createMonoAnalysisSamples(source, { startSec: 2, endSec: 1 });
   assert.equal(empty.samples.length, 0);
+});
+
+test('computeWaveformPeaksFromSamples and sliceWaveformPeaksForRange produce normalized subranges', () => {
+  const samples = new Float32Array(1_000);
+  for (let i = 0; i < 500; i++) samples[i] = 0.2;
+  for (let i = 500; i < 1_000; i++) samples[i] = 0.9;
+
+  const peaks = computeWaveformPeaksFromSamples(samples, 20);
+  assert.equal(peaks.length, 20);
+  assert.ok(peaks[15] > peaks[2]);
+  assert.ok(peaks.every((p) => p >= 0.06 && p <= 1));
+
+  const secondHalf = sliceWaveformPeaksForRange(peaks, 0.55, 0.95, 10);
+  assert.equal(secondHalf.length, 10);
+  assert.ok(secondHalf.every((p) => p > 0.8));
+});
+
+test('computeBpmBeatMarkers generates beat and bar timestamps cleanly', () => {
+  const grid = computeBpmBeatMarkers(120, 4.1, 0);
+  assert.ok(grid);
+  assert.equal(grid.intervalSec, 0.5);
+  assert.deepEqual(grid.bars, [0, 2, 4]);
+  assert.equal(grid.beats.length, 9);
+
+  assert.equal(computeBpmBeatMarkers(0, 10), null);
 });

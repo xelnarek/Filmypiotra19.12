@@ -73,7 +73,14 @@ export type TitleEntranceStyle =
   | 'pop_scale'
   | 'zoom_fade';
 
-export type CardTemplateStyle = 'minimal' | 'cinema_bar' | 'neon_burst' | 'editorial_card';
+export type CardTemplateStyle =
+  | 'minimal'
+  | 'cinema_bar'
+  | 'neon_burst'
+  | 'editorial_card'
+  | 'tiktok_hook'
+  | 'glass_badge'
+  | 'split_accent';
 
 export interface CardOverlay {
   enabled: boolean;

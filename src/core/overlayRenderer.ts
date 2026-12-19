@@ -40,7 +40,7 @@ export function drawAnimatedCardOnCanvas(
   ctx.fillStyle = card.backgroundColor || 'rgba(11, 13, 18, 0.78)';
   ctx.fillRect(0, 0, width, height);
 
-  if (style === 'neon_burst') {
+  if (style === 'neon_burst' || style === 'tiktok_hook') {
     const glow = ctx.createRadialGradient(
       width / 2,
       height / 2,
@@ -49,7 +49,7 @@ export function drawAnimatedCardOnCanvas(
       height / 2,
       minDim * 0.55
     );
-    glow.addColorStop(0, `${accent}44`);
+    glow.addColorStop(0, style === 'tiktok_hook' ? `${accent}30` : `${accent}44`);
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, width, height);
@@ -71,11 +71,39 @@ export function drawAnimatedCardOnCanvas(
 
     ctx.fillStyle = accent;
     ctx.fillRect(-cardW / 2, -cardH / 2 + minDim * 0.04, Math.max(4, minDim * 0.008), cardH - minDim * 0.08);
+  } else if (style === 'glass_badge') {
+    const cardW = Math.min(width * 0.82, minDim * 1.18);
+    const cardH = Math.min(height * 0.46, minDim * 0.54);
+    ctx.fillStyle = 'rgba(18, 25, 38, 0.78)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = Math.max(1.5, minDim * 0.0028);
+    ctx.beginPath();
+    ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, minDim * 0.055);
+    ctx.fill();
+    ctx.stroke();
+
+    const pillW = Math.min(cardW * 0.28, minDim * 0.18) * metrics.accentLineProgress;
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.roundRect(-pillW / 2, -cardH / 2 + minDim * 0.032, pillW, Math.max(3, minDim * 0.007), 99);
+    ctx.fill();
   } else if (style === 'cinema_bar') {
     const lineW = width * 0.34 * metrics.accentLineProgress;
     ctx.fillStyle = accent;
     ctx.fillRect(-lineW / 2, -minDim * 0.14, lineW, Math.max(2, minDim * 0.004));
     ctx.fillRect(-lineW / 2, minDim * 0.13, lineW, Math.max(2, minDim * 0.004));
+  } else if (style === 'tiktok_hook') {
+    const pillW = Math.round(minDim * 0.24);
+    const pillH = Math.round(minDim * 0.048);
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.roundRect(-pillW / 2, -minDim * 0.145, pillW, pillH, pillH / 2);
+    ctx.fill();
+    ctx.fillStyle = '#07090D';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${Math.round(minDim * 0.023)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText('UWAGA', 0, -minDim * 0.145 + pillH / 2 + 1);
   }
 
   const rawText = card.text || '';
@@ -85,27 +113,35 @@ export function drawAnimatedCardOnCanvas(
         (metrics.visibleCharsCount < rawText.length ? '|' : '')
       : rawText;
 
-  ctx.fillStyle = '#FFFFFF';
+  const titleY = card.subtitle ? -minDim * 0.036 : 0;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.font = `800 ${Math.round(minDim * 0.072)}px "Plus Jakarta Sans", sans-serif`;
+  if (style === 'tiktok_hook') {
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(4, minDim * 0.01);
+    ctx.strokeStyle = '#000000';
+    ctx.strokeText(displayText, 0, titleY, width * 0.84);
+  }
+  ctx.fillStyle = '#FFFFFF';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
   ctx.shadowBlur = 14;
-  ctx.font = `800 ${Math.round(minDim * 0.072)}px "Plus Jakarta Sans", sans-serif`;
-  ctx.fillText(displayText, 0, card.subtitle ? -minDim * 0.036 : 0, width * 0.82);
+  ctx.fillText(displayText, 0, titleY, width * 0.82);
 
-  if (style === 'neon_burst' || style === 'minimal') {
-    const barW = Math.min(width * 0.28, minDim * 0.42) * metrics.accentLineProgress;
+  if (style === 'neon_burst' || style === 'minimal' || style === 'split_accent') {
+    const targetSpan = style === 'split_accent' ? Math.min(width * 0.44, minDim * 0.6) : Math.min(width * 0.28, minDim * 0.42);
+    const barW = targetSpan * metrics.accentLineProgress;
     ctx.shadowBlur = 0;
     ctx.fillStyle = accent;
-    ctx.fillRect(-barW / 2, minDim * 0.014, barW, Math.max(2, minDim * 0.0045));
+    ctx.fillRect(-barW / 2, minDim * 0.018, barW, Math.max(2, minDim * (style === 'split_accent' ? 0.0055 : 0.0045)));
   }
 
   if (card.subtitle) {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
     ctx.shadowBlur = 8;
-    ctx.fillStyle = accent;
+    ctx.fillStyle = style === 'tiktok_hook' ? '#F8FAFC' : accent;
     ctx.font = `600 ${Math.round(minDim * 0.034)}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(card.subtitle, 0, minDim * 0.068, width * 0.78);
+    ctx.fillText(card.subtitle, 0, minDim * 0.074, width * 0.78);
   }
 
   ctx.restore();
