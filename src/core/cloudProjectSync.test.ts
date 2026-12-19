@@ -97,3 +97,27 @@ test('stale cloud document planner preserves current IDs and removes duplicates 
     ['seq-b', 'media-a']
   );
 });
+
+
+test('cloud sync refuses to drop word-level subtitle timing metadata', () => {
+  const project = makeProject();
+  project.sequences[0].textLayers = [{
+    id: 'karaoke',
+    text: 'Długi napis karaoke',
+    style: 'karaoke',
+    timelineStart: 0,
+    duration: 5,
+    positionY: 0.85,
+    fontSize: 22,
+    color: '#ffffff',
+    backgroundColor: 'transparent',
+    words: Array.from(
+      { length: CLOUD_PROJECT_SYNC_LIMITS.wordsPerSubtitle + 1 },
+      (_, index) => ({ text: `słowo-${index}`, startSec: index * 0.02, endSec: index * 0.02 + 0.02 })
+    )
+  }];
+
+  const issues = getCloudProjectSyncLimitIssues(project);
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /znaczniki słów/);
+});
