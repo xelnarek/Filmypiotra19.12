@@ -111,7 +111,7 @@ export async function analyzeSmartMontageFrames(
             1,
             0.5
           );
-          const timeMatch = frame.label.match(/^(\\d+(?:\\.\\d+)?)s$/i);
+          const timeMatch = frame.label.match(/^(\d+(?:\.\d+)?)s$/i);
           resolve({ score, timeSec: timeMatch ? Number(timeMatch[1]) : 0 });
         } catch {
           resolve(null);
