@@ -336,7 +336,7 @@ export function mergeGeneratedSubtitleLayers(
     value
       .normalize('NFC')
       .toLocaleLowerCase('pl-PL')
-      .replace(/[^\\p{L}\\p{N}]+/gu, ' ')
+      .replace(/[^a-z0-9ąćęłńóśźż]+/gi, ' ')
       .trim();
 
   const overlapRatio = (a: TextLayer, b: TextLayer): number => {
