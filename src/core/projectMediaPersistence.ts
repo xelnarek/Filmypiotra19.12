@@ -47,13 +47,18 @@ export async function restoreProjectMediaFromBlobStore(
 
   const mediaLibrary = await Promise.all(
     project.mediaLibrary.map(async (clip) => {
-      if (
-        clip.isSample ||
-        clip.file ||
-        (clip.objectUrl && options.isObjectUrlAlive(clip.objectUrl))
-      ) {
-        return clip;
+      if (clip.isSample) return clip;
+      if (clip.file) {
+        if (clip.objectUrl && options.isObjectUrlAlive(clip.objectUrl)) return clip;
+        const objectUrl = options.createObjectUrl(clip.file);
+        return {
+          ...clip,
+          objectUrl,
+          thumbnailUrl: clip.thumbnailUrl || (clip.type === 'image' ? objectUrl : '')
+        };
       }
+      if (clip.objectUrl && options.isObjectUrlAlive(clip.objectUrl)) return clip;
+
       const blob = await options.loadBlob(clip.id);
       if (!blob || blob.size <= 0) return clip;
       const file = createFile(blob, clip.name, blob.type || clip.mimeType || 'video/mp4');
@@ -83,12 +88,11 @@ export async function restoreProjectMediaFromBlobStore(
           objectUrl: sourceClip.objectUrl || ''
         };
       }
-      if (
-        track.file ||
-        (track.objectUrl && options.isObjectUrlAlive(track.objectUrl))
-      ) {
-        return track;
+      if (track.file) {
+        if (track.objectUrl && options.isObjectUrlAlive(track.objectUrl)) return track;
+        return { ...track, objectUrl: options.createObjectUrl(track.file) };
       }
+      if (track.objectUrl && options.isObjectUrlAlive(track.objectUrl)) return track;
 
       const blob = await options.loadBlob(track.id);
       if (!blob || blob.size <= 0) return track;
