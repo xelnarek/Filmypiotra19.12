@@ -455,6 +455,10 @@ export function SubtitlesPanel({
           </div>
         </div>
 
+        <p className="text-[10px] leading-relaxed text-[#8E99AA]">
+          Transkrypcja obejmuje polską mowę z całej osi czasu filmu. AI nie tłumaczy wypowiedzi obcojęzycznych.
+        </p>
+
         <div className="flex gap-1.5">
           <button
             type="button"
