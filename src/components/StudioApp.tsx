@@ -617,6 +617,12 @@ export function StudioApp() {
 
       const newClips: MediaClip[] = [];
       const newOverlays: OverlayItem[] = [];
+      const clipByIdentity = new Map<string, MediaClip>();
+      for (const clip of project.mediaLibrary) {
+        const identity = getMediaClipImportIdentity(clip);
+        if (identity && (clip.file || clip.objectUrl)) clipByIdentity.set(identity, clip);
+      }
+      let reusedAssetCount = 0;
       let cursor = Math.max(0, startTimeSec);
 
       try {
@@ -635,46 +641,85 @@ export function StudioApp() {
               throw new Error('Na warstwie V2 możesz dodać tylko wideo lub grafikę (PNG/JPG/WebP).');
             }
 
-            const id = `clip_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`;
-            objectUrl = urlRegistry.create(file);
-            savedMediaId = id;
-            await studioStorage.saveMediaBlob(id, file);
-
-            const meta = isImage
-              ? await probeImageMetadata(file, objectUrl)
-              : await probeVideoMetadata(file, objectUrl);
-
-            const clip: MediaClip = {
-              id,
+            const identity = getMediaImportIdentity({
               name: file.name,
-              type: isImage ? 'image' : 'video',
-              mimeType: file.type || (isImage ? 'image/png' : 'video/mp4'),
-              duration: meta.duration,
-              width: meta.width,
-              height: meta.height,
-              aspectRatio: meta.aspectRatio,
-              orientation: meta.orientation,
-              fps: meta.fps,
               size: file.size,
-              category: 'broll',
-              status: 'used',
-              usageCount: 1,
-              isFavorite: false,
-              tags: [mode === 'pip' ? 'pip' : 'b-roll'],
-              thumbnailUrl: meta.thumbnailUrl,
-              objectUrl,
-              hasAudio: !isImage && 'hasAudio' in meta ? meta.hasAudio : false,
-              createdAt: new Date().toISOString(),
-              file
+              lastModified: file.lastModified,
+              mimeType: file.type
+            });
+            const reusableClip = identity ? clipByIdentity.get(identity) : undefined;
+            let clip: MediaClip;
+            let meta: {
+              duration: number;
+              width: number;
+              height: number;
+              aspectRatio: MediaClip['aspectRatio'];
+              orientation: MediaClip['orientation'];
+              fps: number;
+              hasAudio?: boolean;
+              thumbnailUrl: string;
             };
-            newClips.push(clip);
+
+            if (reusableClip) {
+              // Reuse the already imported source instead of storing a second copy
+              // of the same video/image when it is also used as PiP or B-roll.
+              clip = reusableClip;
+              objectUrl = reusableClip.objectUrl;
+              meta = {
+                duration: reusableClip.duration,
+                width: reusableClip.width,
+                height: reusableClip.height,
+                aspectRatio: reusableClip.aspectRatio,
+                orientation: reusableClip.orientation,
+                fps: reusableClip.fps,
+                hasAudio: reusableClip.hasAudio,
+                thumbnailUrl: reusableClip.thumbnailUrl
+              };
+              reusedAssetCount++;
+            } else {
+              const id = `clip_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`;
+              objectUrl = urlRegistry.create(file);
+              savedMediaId = id;
+              await studioStorage.saveMediaBlob(id, file);
+
+              meta = isImage
+                ? await probeImageMetadata(file, objectUrl)
+                : await probeVideoMetadata(file, objectUrl);
+
+              clip = {
+                id,
+                name: file.name,
+                type: isImage ? 'image' : 'video',
+                mimeType: file.type || (isImage ? 'image/png' : 'video/mp4'),
+                duration: meta.duration,
+                width: meta.width,
+                height: meta.height,
+                aspectRatio: meta.aspectRatio,
+                orientation: meta.orientation,
+                fps: meta.fps,
+                size: file.size,
+                fileLastModified: file.lastModified,
+                category: 'broll',
+                status: 'used',
+                usageCount: 1,
+                isFavorite: false,
+                tags: [mode === 'pip' ? 'pip' : 'b-roll'],
+                thumbnailUrl: meta.thumbnailUrl,
+                objectUrl,
+                hasAudio: !isImage && 'hasAudio' in meta ? Boolean(meta.hasAudio) : false,
+                createdAt: new Date().toISOString(),
+                file
+              };
+              newClips.push(clip);
+              if (identity) clipByIdentity.set(identity, clip);
+            }
 
             const overlayDur = Math.max(1, Math.min(meta.duration || 4, isImage ? 4 : meta.duration));
             newOverlays.push({
               id: `ov_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
               kind: mode,
               name: file.name,
-              clipId: id,
+              clipId: clip.id,
               sourceStart: 0,
               timelineStart: Number(cursor.toFixed(2)),
               duration: Number(overlayDur.toFixed(2)),
@@ -689,7 +734,9 @@ export function StudioApp() {
             });
             cursor += overlayDur;
           } catch (reason) {
-            if (objectUrl) urlRegistry.release(objectUrl);
+            if (objectUrl && !newClips.some((clip) => clip.objectUrl === objectUrl)) {
+              urlRegistry.release(objectUrl);
+            }
             if (savedMediaId) void studioStorage.deleteMediaBlob(savedMediaId);
             toast.showError(
               reason instanceof Error
@@ -699,7 +746,7 @@ export function StudioApp() {
           }
         }
 
-        if (newClips.length > 0 && newOverlays.length > 0) {
+        if (newOverlays.length > 0) {
           commitState((prev) => {
             const nextMedia = [...prev.mediaLibrary, ...newClips];
             const nextOverlays = [...(prev.overlayItems || []), ...newOverlays];
@@ -710,7 +757,7 @@ export function StudioApp() {
             };
           });
           toast.showSuccess(
-            `Dodano ${newOverlays.length} nakładkę (${mode === 'pip' ? 'PiP' : 'B-roll'}) na warstwę V2.`
+            `Dodano ${newOverlays.length} nakładek (${mode === 'pip' ? 'PiP' : 'B-roll'}). ${reusedAssetCount > 0 ? `Użyto ponownie ${reusedAssetCount} plik(ów) z biblioteki.` : ''}`
           );
         }
 
@@ -719,7 +766,7 @@ export function StudioApp() {
         setIsImporting(false);
       }
     },
-    [commitState, toast]
+    [commitState, project.mediaLibrary, toast]
   );
 
   const handleApplyTemplate = useCallback(
