@@ -956,11 +956,11 @@ export function generateLocalSmartMontagePlan(
   let pacing: SmartMontagePacing = options.pacing || 'balanced';
 
   // Intelligent pacing detection from prompt keywords
-  if (/tiktok|rolka|reels|shorts|szybki|teledysk|dynamic/i.test(promptText)) {
+  if (/tiktok|rolka|reels|shorts|szybki|szybciej|krótsze ujęcia|więcej cięć|teledysk|dynamic/i.test(promptText)) {
     pacing = 'dynamic';
   } else if (/vlog|podróż|travel|dziennik|relacja/i.test(promptText)) {
     pacing = 'vlog';
-  } else if (/spokojny|relaks|cinema|kinow|pejzaż/i.test(promptText)) {
+  } else if (/spokojny|spokojniej|wolniej|dłuższe ujęcia|relaks|cinema|kinow|pejzaż/i.test(promptText)) {
     pacing = 'calm';
   }
 
@@ -1065,15 +1065,23 @@ export function generateLocalSmartMontagePlan(
         ? ['dissolve', 'fade', 'dissolve']
         : ['cut', 'dissolve', 'cut', 'fade'];
 
-  // 4. Color grading preset
+  // 4. Color grading preset. Explicit user direction has priority over the pacing default.
   const colorPreset: ColorGradePreset =
-    pacing === 'dynamic'
-      ? 'vibrant_pop'
-      : pacing === 'vlog'
-        ? 'teal_orange'
-        : pacing === 'calm'
-          ? 'cinematic_warm'
-          : 'cinematic_warm';
+    /nordic|mroźn|lodow|chłodn|zimn|niebiesk|blue/i.test(promptText)
+      ? 'nordic_frost'
+      : /retro|analog|vintage|35\\s?mm|taśm/i.test(promptText)
+        ? 'vintage_35mm'
+        : /noir|mrocz|ciemny|nocn|dramatyczn/i.test(promptText)
+          ? 'moody_noir'
+          : /ciepł|złot|zachód słońca|sunset|warm/i.test(promptText)
+            ? 'cinematic_warm'
+            : /żyw|soczyst|intensywn|mocne kolory|vibrant/i.test(promptText)
+              ? 'vibrant_pop'
+              : pacing === 'dynamic'
+                ? 'vibrant_pop'
+                : pacing === 'vlog'
+                  ? 'teal_orange'
+                  : 'cinematic_warm';
 
   // 5. Subtitle Style
   const subtitleStyle: SubtitleStyle =
