@@ -109,10 +109,13 @@ async function fetchDriveWithRetry(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const response = await fetch(url, init);
-      if (
-        (response.status === 429 || response.status >= 500) &&
-        attempt < maxAttempts
-      ) {
+      let shouldRetry = response.status === 429 || response.status >= 500;
+      if (response.status === 403) {
+        const body = await response.clone().text().catch(() => '');
+        const message = extractGoogleErrorMessage(body).toLowerCase();
+        shouldRetry = /ratelimit|rate.?limit|user.?rate.?limit|quota/.test(message);
+      }
+      if (shouldRetry && attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt - 1)));
         continue;
       }
@@ -1065,13 +1068,14 @@ async function queryResumableUploadState(
       }
 
       const body = await response.text().catch(() => '');
-      if (isRetryableDriveUploadStatus(response.status) && attempt < 3) {
+      const googleMessage = extractGoogleErrorMessage(body);
+      if (isRetryableDriveUploadStatus(response.status, googleMessage) && attempt < 3) {
         await new Promise((resolve) => setTimeout(resolve, 500 * Math.pow(2, attempt - 1)));
         continue;
       }
       throw new DriveApiError(
         response.status,
-        googleErrorMessage(response.status, extractGoogleErrorMessage(body))
+        googleErrorMessage(response.status, googleMessage)
       );
     } catch (error) {
       lastError = error;
@@ -1214,7 +1218,10 @@ function uploadBlobToResumableUri(
             reportProgress(nextOffset);
             continue;
           }
-        } else if (!isRetryableDriveUploadStatus(result.status)) {
+        } else if (!isRetryableDriveUploadStatus(
+          result.status,
+          extractGoogleErrorMessage(result.responseText)
+        )) {
           throw new DriveApiError(
             result.status,
             googleErrorMessage(result.status, extractGoogleErrorMessage(result.responseText))
@@ -1224,7 +1231,10 @@ function uploadBlobToResumableUri(
         // A 308 without a useful Range header, or a transient HTTP status,
         // requires a status query before any bytes are resent.
       } catch (error) {
-        if (error instanceof DriveApiError && !isRetryableDriveUploadStatus(error.status)) {
+        if (
+          error instanceof DriveApiError &&
+          !isRetryableDriveUploadStatus(error.status, error.message)
+        ) {
           throw error;
         }
       }
