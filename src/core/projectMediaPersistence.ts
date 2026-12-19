@@ -25,6 +25,90 @@ function uniqueAudioTracks(project: ProjectState): AudioTrackItem[] {
   );
 }
 
+export interface RestoreProjectMediaOptions {
+  loadBlob: (id: string) => Promise<Blob | null>;
+  createObjectUrl: (file: File) => string;
+  isObjectUrlAlive: (url?: string) => boolean;
+  getSfxObjectUrl: (sfxId: string) => string;
+  createFile?: (blob: Blob, name: string, type: string) => File;
+}
+
+/**
+ * Rebuilds transient File handles and object URLs from the durable IndexedDB
+ * blob store. Missing files stay missing so the UI can offer Drive/local recovery.
+ */
+export async function restoreProjectMediaFromBlobStore(
+  project: ProjectState,
+  options: RestoreProjectMediaOptions
+): Promise<ProjectState> {
+  const createFile =
+    options.createFile ||
+    ((blob: Blob, name: string, type: string) => new File([blob], name, { type }));
+
+  const mediaLibrary = await Promise.all(
+    project.mediaLibrary.map(async (clip) => {
+      if (
+        clip.isSample ||
+        clip.file ||
+        (clip.objectUrl && options.isObjectUrlAlive(clip.objectUrl))
+      ) {
+        return clip;
+      }
+      const blob = await options.loadBlob(clip.id);
+      if (!blob || blob.size <= 0) return clip;
+      const file = createFile(blob, clip.name, blob.type || clip.mimeType || 'video/mp4');
+      const objectUrl = options.createObjectUrl(file);
+      return {
+        ...clip,
+        file,
+        objectUrl,
+        thumbnailUrl: clip.thumbnailUrl || (clip.type === 'image' ? objectUrl : '')
+      };
+    })
+  );
+
+  const tracks = uniqueAudioTracks(project);
+  const restoredTracks = await Promise.all(
+    tracks.map(async (track) => {
+      if (track.sfxId) {
+        return { ...track, objectUrl: options.getSfxObjectUrl(track.sfxId) };
+      }
+
+      const sourceClip = findAudioSourceClip(track, mediaLibrary);
+      if (sourceClip?.objectUrl || sourceClip?.file) {
+        return {
+          ...track,
+          mediaClipId: sourceClip.id,
+          file: sourceClip.file,
+          objectUrl: sourceClip.objectUrl || ''
+        };
+      }
+      if (
+        track.file ||
+        (track.objectUrl && options.isObjectUrlAlive(track.objectUrl))
+      ) {
+        return track;
+      }
+
+      const blob = await options.loadBlob(track.id);
+      if (!blob || blob.size <= 0) return track;
+      const file = createFile(blob, track.name, blob.type || 'audio/webm');
+      return { ...track, file, objectUrl: options.createObjectUrl(file) };
+    })
+  );
+  const byId = new Map(restoredTracks.map((track) => [track.id, track]));
+
+  return {
+    ...project,
+    mediaLibrary,
+    audioTracks: project.audioTracks.map((track) => byId.get(track.id) || track),
+    sequences: project.sequences.map((sequence) => ({
+      ...sequence,
+      audioTracks: sequence.audioTracks.map((track) => byId.get(track.id) || track)
+    }))
+  };
+}
+
 /**
  * Collect every non-sample source needed to reopen a project offline.
  * Audio tracks linked to a library clip share the clip's stored blob instead of duplicating it.

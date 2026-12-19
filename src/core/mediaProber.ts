@@ -28,14 +28,38 @@ function classifyDimensions(width: number, height: number): {
   return { aspectRatio: '16:9', orientation: 'landscape' };
 }
 
-export async function probeImageMetadata(file: File, objectUrl: string): Promise<ProbedMediaMeta> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const width = img.naturalWidth || 1920;
-      const height = img.naturalHeight || 1080;
-      const { aspectRatio, orientation } = classifyDimensions(width, height);
+function getMediaLabel(file: File): string {
+  return file.name?.trim() || 'wybrany plik';
+}
 
+export async function probeImageMetadata(file: File, objectUrl: string): Promise<ProbedMediaMeta> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    let settled = false;
+    const timeout = window.setTimeout(() => {
+      finish(new Error(`Nie udało się odczytać obrazu „${getMediaLabel(file)}” (przekroczono limit 15 s).`));
+    }, 15_000);
+
+    const finish = (error?: Error, meta?: ProbedMediaMeta) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      img.onload = null;
+      img.onerror = null;
+      if (error) reject(error);
+      else if (meta) resolve(meta);
+      else reject(new Error(`Nie udało się odczytać obrazu „${getMediaLabel(file)}”.`));
+    };
+
+    img.onload = () => {
+      const width = img.naturalWidth;
+      const height = img.naturalHeight;
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        finish(new Error(`Obraz „${getMediaLabel(file)}” nie zawiera prawidłowych wymiarów.`));
+        return;
+      }
+
+      const { aspectRatio, orientation } = classifyDimensions(width, height);
       let thumbnailUrl = objectUrl;
       try {
         const canvas = document.createElement('canvas');
@@ -47,9 +71,11 @@ export async function probeImageMetadata(file: File, objectUrl: string): Promise
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           thumbnailUrl = canvas.toDataURL('image/jpeg', 0.72);
         }
-      } catch {}
+      } catch {
+        // A thumbnail is optional; the full-size source remains usable.
+      }
 
-      resolve({
+      finish(undefined, {
         duration: 4.5,
         width,
         height,
@@ -60,62 +86,62 @@ export async function probeImageMetadata(file: File, objectUrl: string): Promise
         thumbnailUrl
       });
     };
+
     img.onerror = () => {
-      resolve({
-        duration: 4.5,
-        width: 1920,
-        height: 1080,
-        aspectRatio: '16:9',
-        orientation: 'landscape',
-        fps: 30,
-        hasAudio: false,
-        thumbnailUrl: objectUrl
-      });
+      finish(new Error(`Przeglądarka nie potrafi odczytać obrazu „${getMediaLabel(file)}”. Plik może być uszkodzony lub mieć nieobsługiwany format.`));
     };
     img.src = objectUrl;
   });
 }
 
-export async function probeVideoMetadata(_file: File, objectUrl: string): Promise<ProbedMediaMeta> {
-  return new Promise((resolve) => {
+export async function probeVideoMetadata(file: File, objectUrl: string): Promise<ProbedMediaMeta> {
+  return new Promise((resolve, reject) => {
     const video = document.createElement('video');
     video.preload = 'metadata';
     video.muted = true;
     video.playsInline = true;
 
     let settled = false;
-    const finish = (meta: ProbedMediaMeta) => {
-      if (settled) return;
-      settled = true;
+    let thumbnailTimer: number | null = null;
+    const masterTimeout = window.setTimeout(() => {
+      finish(new Error(`Nie udało się odczytać parametrów filmu „${getMediaLabel(file)}” w ciągu 15 s. Sprawdź kodek lub przekonwertuj plik do MP4 (H.264).`));
+    }, 15_000);
+
+    const cleanup = () => {
+      window.clearTimeout(masterTimeout);
+      if (thumbnailTimer !== null) window.clearTimeout(thumbnailTimer);
       video.onloadedmetadata = null;
       video.ondurationchange = null;
       video.onseeked = null;
       video.onerror = null;
-      video.src = '';
-      resolve(meta);
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // Cleanup is best-effort; metadata result/error is already settled.
+      }
     };
 
-    const masterTimeout = setTimeout(() => {
-      const safeDur =
-        Number.isFinite(video.duration) && video.duration > 0
-          ? Math.round(video.duration * 100) / 100
-          : 10;
-      const w = video.videoWidth || 1920;
-      const h = video.videoHeight || 1080;
-      const { aspectRatio, orientation } = classifyDimensions(w, h);
-      finish({
-        duration: safeDur,
-        width: w,
-        height: h,
-        aspectRatio,
-        orientation,
-        fps: 30,
-        hasAudio: true,
-        thumbnailUrl: ''
-      });
-    }, 15000);
+    const finish = (error?: Error, meta?: ProbedMediaMeta) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else if (meta) resolve(meta);
+      else reject(new Error(`Nie udało się odczytać filmu „${getMediaLabel(file)}”.`));
+    };
 
     const captureThumbAndFinish = (duration: number, width: number, height: number) => {
+      if (!Number.isFinite(duration) || duration <= 0) {
+        finish(new Error(`Film „${getMediaLabel(file)}” nie ma prawidłowej długości.`));
+        return;
+      }
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        finish(new Error(`Nie można odczytać rozdzielczości filmu „${getMediaLabel(file)}”.`));
+        return;
+      }
+
       const { aspectRatio, orientation } = classifyDimensions(width, height);
       const anyVideo = video as HTMLVideoElement & {
         mozHasAudio?: boolean;
@@ -126,15 +152,16 @@ export async function probeVideoMetadata(_file: File, objectUrl: string): Promis
         typeof anyVideo.mozHasAudio === 'boolean'
           ? anyVideo.mozHasAudio
           : typeof anyVideo.audioTracks?.length === 'number'
-          ? anyVideo.audioTracks.length > 0
-          : true;
+            ? anyVideo.audioTracks.length > 0
+            : typeof anyVideo.webkitAudioDecodedByteCount === 'number'
+              ? anyVideo.webkitAudioDecodedByteCount > 0
+              : true;
 
       let thumbSettled = false;
-      const finishNow = (thumb: string) => {
-        if (thumbSettled) return;
+      const finishNow = (thumbnailUrl: string) => {
+        if (thumbSettled || settled) return;
         thumbSettled = true;
-        clearTimeout(masterTimeout);
-        finish({
+        finish(undefined, {
           duration,
           width,
           height,
@@ -142,15 +169,12 @@ export async function probeVideoMetadata(_file: File, objectUrl: string): Promis
           orientation,
           fps: 30,
           hasAudio,
-          thumbnailUrl: thumb
+          thumbnailUrl
         });
       };
 
-      const thumbTimer = setTimeout(() => finishNow(''), 2200);
-      const seekTarget = Math.min(0.6, Math.max(0.05, duration * 0.15));
-
+      thumbnailTimer = window.setTimeout(() => finishNow(''), 2_200);
       video.onseeked = () => {
-        clearTimeout(thumbTimer);
         let thumbnailUrl = '';
         try {
           const canvas = document.createElement('canvas');
@@ -162,61 +186,54 @@ export async function probeVideoMetadata(_file: File, objectUrl: string): Promis
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
             thumbnailUrl = canvas.toDataURL('image/jpeg', 0.78);
           }
-        } catch {}
+        } catch {
+          // A thumbnail is optional; keep valid media metadata.
+        }
         finishNow(thumbnailUrl);
       };
 
+      const seekTarget = Math.min(Math.max(0.02, duration * 0.15), Math.max(0.02, duration - 0.02));
       try {
         video.currentTime = seekTarget;
       } catch {
-        clearTimeout(thumbTimer);
         finishNow('');
       }
     };
 
     const readResolvedMeta = () => {
-      const rawDur = video.duration;
-      if (!Number.isFinite(rawDur) || rawDur <= 0) return;
-      const duration = Math.round(rawDur * 100) / 100;
-      const width = video.videoWidth || 1920;
-      const height = video.videoHeight || 1080;
-      captureThumbAndFinish(duration, width, height);
+      const rawDuration = video.duration;
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      if (!Number.isFinite(rawDuration) || rawDuration <= 0) return;
+      captureThumbAndFinish(Math.round(rawDuration * 100) / 100, width, height);
     };
 
     video.onloadedmetadata = () => {
       if (Number.isFinite(video.duration) && video.duration > 0) {
         readResolvedMeta();
-      } else {
-        // Handle WebM / Chrome streams reporting Infinity duration initially
-        video.ondurationchange = () => {
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            video.ondurationchange = null;
-            readResolvedMeta();
-          }
-        };
-        try {
-          video.currentTime = 1e9;
-        } catch {
-          captureThumbAndFinish(10, video.videoWidth || 1920, video.videoHeight || 1080);
+        return;
+      }
+
+      // Some WebM containers initially report Infinity. Ask the browser to seek
+      // to the end; durationchange then exposes the actual finite duration.
+      video.ondurationchange = () => {
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          video.ondurationchange = null;
+          readResolvedMeta();
         }
+      };
+      try {
+        video.currentTime = 1e9;
+      } catch {
+        // Wait for durationchange or the master timeout; never invent a 10-second duration.
       }
     };
 
     video.onerror = () => {
-      clearTimeout(masterTimeout);
-      finish({
-        duration: 10,
-        width: 1920,
-        height: 1080,
-        aspectRatio: '16:9',
-        orientation: 'landscape',
-        fps: 30,
-        hasAudio: true,
-        thumbnailUrl: ''
-      });
+      finish(new Error(`Przeglądarka nie potrafi odczytać filmu „${getMediaLabel(file)}”. Sprawdź kodek; najpewniejszy format to MP4 (H.264).`));
     };
-
     video.src = objectUrl;
+    video.load();
   });
 }
 

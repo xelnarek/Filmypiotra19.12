@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getBrowserStorageInfo, requestPersistentStorage, studioStorage } from './storage';
+import { collectReferencedMediaBlobIds, getBrowserStorageInfo, requestPersistentStorage, studioStorage } from './storage';
 import { DEFAULT_PROJECT_SETTINGS } from './timelineEngine';
 import type { ProjectState } from '../types/project';
 
@@ -171,4 +171,86 @@ test('persistent storage denial is cached for auto-saves and can be retried manu
       Reflect.deleteProperty(globalThis, 'navigator');
     }
   }
+});
+
+
+test('shared local project manifests protect media blobs from premature deletion', () => {
+  const active = makeProject(true);
+  active.mediaLibrary[0].id = 'shared-source-clip';
+  active.audioTracks = [{
+    id: 'track-standalone-audio',
+    name: 'voiceover.wav',
+    trackType: 'voiceover',
+    objectUrl: '',
+    duration: 5,
+    timelineStart: 0,
+    volume: 1,
+    fadeIn: 0,
+    fadeOut: 0,
+    muted: false
+  }];
+  active.sequences = [{
+    id: 'sequence-copy',
+    name: 'Copy',
+    aspectRatio: '16:9',
+    targetResolution: '1080p',
+    targetFps: 30,
+    timelineItems: [],
+    audioTracks: [{
+      id: 'sequence-audio-track',
+      name: 'voiceover.wav',
+      trackType: 'voiceover',
+      objectUrl: '',
+      duration: 5,
+      timelineStart: 0,
+      volume: 1,
+      fadeIn: 0,
+      fadeOut: 0,
+      muted: false
+    }],
+    textLayers: [],
+    createdAt: active.createdAt,
+    updatedAt: active.updatedAt
+  }];
+
+  const savedCopy = {
+    ...active,
+    id: 'saved-project-copy',
+    mediaLibrary: [{ ...active.mediaLibrary[0] }]
+  };
+  const registry = [
+    { id: 'saved-project-copy', name: 'Saved copy', updatedAt: active.updatedAt }
+  ];
+  const builtinSfxProject = {
+    ...active,
+    id: 'sfx-only',
+    mediaLibrary: [],
+    audioTracks: [{
+      id: 'generated-sfx',
+      name: 'Whoosh',
+      trackType: 'sfx',
+      sfxId: 'sfx_whoosh_soft',
+      objectUrl: '',
+      duration: 1,
+      timelineStart: 0,
+      volume: 1,
+      fadeIn: 0,
+      fadeOut: 0,
+      muted: false
+    }]
+  };
+
+  const references = collectReferencedMediaBlobIds([
+    active,
+    savedCopy,
+    registry,
+    builtinSfxProject,
+    { id: 'not-a-project', name: 'registry row' }
+  ]);
+
+  assert.equal(references.has('shared-source-clip'), true);
+  assert.equal(references.has('track-standalone-audio'), true);
+  assert.equal(references.has('sequence-audio-track'), true);
+  assert.equal(references.has('generated-sfx'), false);
+  assert.equal(references.has('local-video-1'), false);
 });
