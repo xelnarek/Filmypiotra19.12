@@ -218,3 +218,28 @@ test('restoreProjectMediaFromBlobStore leaves genuinely missing files for recove
 
   assert.equal(restored.mediaLibrary[0].objectUrl, '');
 });
+
+
+test('restoreProjectMediaFromBlobStore regenerates stale object URLs when File handles are still live', async () => {
+  const localFile = { name: 'still-here.mp4', size: 12, type: 'video/mp4' } as File;
+  const project = makeProject(
+    [makeClip('file-backed-clip', 'video', 'still-here.mp4', localFile, 'blob:stale-from-previous-session')],
+    [makeAudioTrack('file-backed-track', 'voiceover.webm', {
+      file: { name: 'voiceover.webm', size: 8, type: 'audio/webm' } as File,
+      objectUrl: 'blob:stale-audio'
+    })]
+  );
+
+  const restored = await restoreProjectMediaFromBlobStore(project, {
+    loadBlob: async () => {
+      throw new Error('A live File handle must not require another IndexedDB read.');
+    },
+    createObjectUrl: (file) => `blob:rebound/${file.name}`,
+    isObjectUrlAlive: (url) => Boolean(url?.startsWith('blob:rebound/')),
+    getSfxObjectUrl: (id) => `blob:sfx/${id}`
+  });
+
+  assert.equal(restored.mediaLibrary[0].file, localFile);
+  assert.equal(restored.mediaLibrary[0].objectUrl, 'blob:rebound/still-here.mp4');
+  assert.equal(restored.audioTracks[0].objectUrl, 'blob:rebound/voiceover.webm');
+});
