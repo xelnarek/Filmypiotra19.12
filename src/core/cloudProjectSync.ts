@@ -7,6 +7,7 @@ export interface CloudProjectSyncLimits {
   overlaysPerSequence: number;
   audioTracksPerSequence: number;
   subtitlesPerSequence: number;
+  wordsPerSubtitle: number;
 }
 
 export const CLOUD_PROJECT_SYNC_LIMITS: CloudProjectSyncLimits = {
@@ -15,7 +16,8 @@ export const CLOUD_PROJECT_SYNC_LIMITS: CloudProjectSyncLimits = {
   timelineItemsPerSequence: 250,
   overlaysPerSequence: 200,
   audioTracksPerSequence: 50,
-  subtitlesPerSequence: 400
+  subtitlesPerSequence: 400,
+  wordsPerSubtitle: 200
 };
 
 /**
@@ -45,6 +47,12 @@ export function getCloudProjectSyncLimitIssues(project: ProjectState): string[] 
     }
     if (sequence.textLayers.length > CLOUD_PROJECT_SYNC_LIMITS.subtitlesPerSequence) {
       issues.push(`${prefix}: napisów ${sequence.textLayers.length}/${CLOUD_PROJECT_SYNC_LIMITS.subtitlesPerSequence}`);
+    }
+    const oversizedWordLayer = sequence.textLayers.find(
+      (layer) => (layer.words?.length || 0) > CLOUD_PROJECT_SYNC_LIMITS.wordsPerSubtitle
+    );
+    if (oversizedWordLayer) {
+      issues.push(`${prefix}: znaczniki słów w napisie „${oversizedWordLayer.text.slice(0, 40)}” przekraczają limit ${CLOUD_PROJECT_SYNC_LIMITS.wordsPerSubtitle}`);
     }
   }
 
