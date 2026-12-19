@@ -163,7 +163,12 @@ function stripAudioForCloud(track: AudioTrackItem) {
     volume: Math.max(0, Math.min(2, Number(track.volume ?? 0.8))),
     fadeIn: Math.max(0, Number(track.fadeIn) || 0),
     fadeOut: Math.max(0, Number(track.fadeOut) || 0),
-    muted: Boolean(track.muted)
+    muted: Boolean(track.muted),
+    ...(typeof track.duckingDisabled === 'boolean' ? { duckingDisabled: track.duckingDisabled } : {}),
+    ...(typeof track.solo === 'boolean' ? { solo: track.solo } : {}),
+    ...(typeof track.bpm === 'number' && Number.isFinite(track.bpm)
+      ? { bpm: Math.max(30, Math.min(300, track.bpm)) }
+      : {})
   };
 }
 
@@ -177,7 +182,20 @@ function stripTextForCloud(layer: TextLayer) {
     positionY: Math.max(0.1, Math.min(0.95, Number(layer.positionY) || 0.85)),
     fontSize: Math.max(12, Math.min(72, Number(layer.fontSize) || 22)),
     color: clampString(layer.color, 32, '#FFFFFF'),
-    backgroundColor: clampString(layer.backgroundColor, 64, 'rgba(13,15,18,0.72)')
+    backgroundColor: clampString(layer.backgroundColor, 64, 'rgba(13,15,18,0.72)'),
+    ...(layer.animation ? { animation: layer.animation } : {}),
+    ...(layer.words
+      ? {
+          words: layer.words.slice(0, 200).map((word) => {
+            const startSec = Math.max(0, Number(word.startSec) || 0);
+            return {
+              text: clampString(word.text, 80),
+              startSec,
+              endSec: Math.max(startSec, Number(word.endSec) || startSec)
+            };
+          })
+        }
+      : {})
   };
 }
 
@@ -288,9 +306,14 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
         width: Math.max(0, Math.min(16384, Math.round(Number(clip.width) || 0))),
         height: Math.max(0, Math.min(16384, Math.round(Number(clip.height) || 0))),
         aspectRatio: clip.aspectRatio || '16:9',
+        orientation: clip.orientation,
+        fps: Math.max(0, Math.min(240, Number(clip.fps) || 0)),
+        hasAudio: Boolean(clip.hasAudio),
+        category: clip.category || 'unassigned',
         size: Math.max(0, Math.round(Number(clip.size) || 0)),
         isFavorite: Boolean(clip.isFavorite),
         tags: (clip.tags || []).filter((t): t is string => typeof t === 'string').slice(0, 20),
+        createdAt: clip.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp()
       };
       if (clip.driveFileId) {
@@ -413,8 +436,13 @@ export async function loadCloudProject(projectId: string): Promise<ProjectState 
       const data = d.data();
       const width = Number(data.width || 0);
       const height = Number(data.height || 0);
-      const orientation =
+      const derivedOrientation =
         width === height ? 'square' : width > height ? 'landscape' : 'portrait';
+      const storedOrientation = data.orientation;
+      const orientation =
+        storedOrientation === 'landscape' || storedOrientation === 'portrait' || storedOrientation === 'square'
+          ? storedOrientation
+          : derivedOrientation;
       const bundledSampleUrl = resolveBundledSampleMediaUrl(d.id);
       const bundledThumbUrl = resolveBundledSampleThumbnailUrl(d.id);
       return {
@@ -426,17 +454,17 @@ export async function loadCloudProject(projectId: string): Promise<ProjectState 
         height,
         aspectRatio: data.aspectRatio || '16:9',
         orientation,
-        fps: 30,
+        fps: Math.max(0, Math.min(240, Number(data.fps) || 30)),
         size: Number(data.size || 0),
-        category: 'unassigned',
+        category: data.category || 'unassigned',
         status: 'unused',
         usageCount: 0,
         isFavorite: Boolean(data.isFavorite),
-        tags: Array.isArray(data.tags) ? data.tags : [],
+        tags: Array.isArray(data.tags) ? data.tags.filter((tag): tag is string => typeof tag === 'string') : [],
         thumbnailUrl: bundledThumbUrl || bundledSampleUrl || '',
         objectUrl: bundledSampleUrl || '',
-        hasAudio: data.type !== 'image',
-        createdAt: toIsoString(data.updatedAt),
+        hasAudio: typeof data.hasAudio === 'boolean' ? data.hasAudio : data.type !== 'image',
+        createdAt: toIsoString(data.createdAt || data.updatedAt),
         ...(bundledSampleUrl ? { isSample: true } : {}),
         ...(data.driveFileId ? { driveFileId: String(data.driveFileId) } : {})
       };
