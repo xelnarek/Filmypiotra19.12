@@ -451,13 +451,22 @@ export function ExportView({
       setLatestOutput(record);
       onExportComplete(record);
 
+      if (result.warnings.length > 0) {
+        const warningText = result.warnings.slice(0, 2).join(' ');
+        toast.showWarning(`Eksport zakończony, ale wymaga uwagi audio: ${warningText}`);
+      }
+
       if (alsoUploadToDrive && tokenForDrive) {
         setIsRendering(false);
         abortRef.current = null;
         await handleUploadExportItemToDrive(record, tokenForDrive);
       } else {
         void persistCloudRecord(record);
-        toast.showSuccess(`Wyeksportowano plik ${fileName} (${formatSize(result.blob.size)}).`);
+        if (result.warnings.length === 0) {
+          toast.showSuccess(`Wyeksportowano plik ${fileName} (${formatSize(result.blob.size)}).`);
+        } else {
+          toast.showInfo(`Zapisano ${fileName}, ale sprawdź komunikat o dźwięku.`);
+        }
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '';
