@@ -456,7 +456,11 @@ export function SubtitlesPanel({
         </div>
 
         <p className="text-[10px] leading-relaxed text-[#8E99AA]">
-          Transkrypcja obejmuje polską mowę z całej osi czasu filmu. AI nie tłumaczy wypowiedzi obcojęzycznych.
+          {engineMode === 'local_webgpu'
+            ? 'Whisper Large v3 Turbo: około 560–600 MB przy pierwszym pobraniu. To wagi modelu, nie rozmiar transkrypcji. Po zapisaniu w cache przeglądarki działa offline i nie powinien pobierać ich ponownie.'
+            : engineMode === 'local_cpu'
+              ? 'Whisper Small: około 250 MB przy pierwszym pobraniu. Mniejszy model jest lżejszy, ale może rozpoznawać mowę mniej dokładnie niż Large v3 Turbo.'
+              : 'Transkrypcja polskiej mowy online przez API serwera.'}
         </p>
 
         <div className="flex gap-1.5">

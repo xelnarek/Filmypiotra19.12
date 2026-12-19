@@ -1,5 +1,4 @@
-const CACHE_NAME = 'kapi-studio-shell-v9';
-const AI_RUNTIME_CACHE = 'kapi-studio-ai-runtime-v1';
+const CACHE_NAME = 'kapi-studio-shell-v10';
 const TRANSFORMERS_CACHE = 'transformers-cache';
 const APP_BASE = new URL('./', self.location.href);
 const APP_URL = APP_BASE.toString();
@@ -22,12 +21,7 @@ self.addEventListener('activate', (event) => {
     caches.keys()
       .then((keys) => Promise.all(
         keys
-          .filter(
-            (key) =>
-              key.startsWith('kapi-studio-') &&
-              key !== CACHE_NAME &&
-              key !== AI_RUNTIME_CACHE
-          )
+          .filter((key) => key.startsWith('kapi-studio-') && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       ))
       .then(() => self.clients.claim())
@@ -65,16 +59,15 @@ self.addEventListener('fetch', (event) => {
   // Cache ONNX Runtime WASM/MJS binaries & HuggingFace model assets for full offline PWA support
   if (url.origin !== self.location.origin) {
     if (!isAiRuntimeOrModelUrl(url)) return;
+    // Transformers.js uses this same Cache API store through env.cacheKey.
+    // Keeping a second runtime cache here duplicated every large ONNX model file.
     event.respondWith(
-      caches.open(TRANSFORMERS_CACHE).then(async (tfCache) => {
-        const fromTf = await tfCache.match(request);
-        if (fromTf) return fromTf;
-        const rtCache = await caches.open(AI_RUNTIME_CACHE);
-        const fromRt = await rtCache.match(request);
-        if (fromRt) return fromRt;
+      caches.open(TRANSFORMERS_CACHE).then(async (modelCache) => {
+        const cached = await modelCache.match(request);
+        if (cached) return cached;
         const response = await fetch(request);
         if (response.ok) {
-          rtCache.put(request, response.clone()).catch(() => {});
+          modelCache.put(request, response.clone()).catch(() => {});
         }
         return response;
       })
