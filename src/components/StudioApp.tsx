@@ -14,6 +14,10 @@ import { useStudioToast } from './common/ToastContext';
 import { useProject } from '../hooks/useProject';
 import { probeAudioDuration, probeImageMetadata, probeVideoMetadata } from '../core/mediaProber';
 import {
+  filterDuplicateImportFiles,
+  getMediaClipImportIdentity
+} from '../core/mediaImport';
+import {
   studioStorage,
   urlRegistry,
   type LocalProjectRecord,
@@ -370,8 +374,29 @@ export function StudioApp() {
   // Shared multi-format importer: separates Library-only vs Timeline placement
   const importFilesInternal = useCallback(
     async (files: FileList | File[], addToTimeline: boolean) => {
-      const list = Array.from(files);
+      const incomingFiles = Array.from(files);
+      if (incomingFiles.length === 0) return;
+
+      const existingIdentities = project.mediaLibrary
+        .map((clip) => getMediaClipImportIdentity(clip))
+        .filter(Boolean);
+      const { uniqueFiles: list, duplicateFiles } = filterDuplicateImportFiles(
+        incomingFiles.map((file) => ({
+          file,
+          name: file.name,
+          size: file.size,
+          lastModified: file.lastModified,
+          mimeType: file.type
+        })),
+        existingIdentities
+      );
+      if (duplicateFiles.length > 0) {
+        toast.showInfo(
+          `Pominięto ${duplicateFiles.length} powtórzonych plik(ów). Oryginały są już w bibliotece lub na liście importu.`
+        );
+      }
       if (list.length === 0) return;
+
       setIsImporting(true);
 
       const newClips: MediaClip[] = [];
@@ -385,7 +410,7 @@ export function StudioApp() {
 
       try {
         for (let i = 0; i < list.length; i++) {
-          const file = list[i];
+          const file = list[i].file;
           let objectUrl: string | undefined;
           let savedMediaId: string | undefined;
 
@@ -420,6 +445,7 @@ export function StudioApp() {
                 orientation: 'landscape',
                 fps: 0,
                 size: file.size,
+                fileLastModified: file.lastModified,
                 category: 'unassigned',
                 status: addToTimeline ? 'used' : 'unused',
                 usageCount: addToTimeline ? 1 : 0,
@@ -461,6 +487,7 @@ export function StudioApp() {
                 orientation: meta.orientation,
                 fps: meta.fps,
                 size: file.size,
+                fileLastModified: file.lastModified,
                 category: 'unassigned',
                 status: addToTimeline ? 'used' : 'unused',
                 usageCount: addToTimeline ? 1 : 0,
@@ -507,6 +534,7 @@ export function StudioApp() {
                 orientation: meta.orientation,
                 fps: meta.fps,
                 size: file.size,
+                fileLastModified: file.lastModified,
                 category: 'unassigned',
                 status: addToTimeline ? 'used' : 'unused',
                 usageCount: addToTimeline ? 1 : 0,
@@ -564,7 +592,7 @@ export function StudioApp() {
         setIsImporting(false);
       }
     },
-    [project.timelineItems, project.settings.fitMode, addMediaAndTimeline, toast]
+    [project.mediaLibrary, project.timelineItems, project.settings.fitMode, addMediaAndTimeline, toast]
   );
 
   const handleImportToLibrary = useCallback(
