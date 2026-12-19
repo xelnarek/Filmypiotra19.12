@@ -1069,7 +1069,7 @@ export function generateLocalSmartMontagePlan(
   const colorPreset: ColorGradePreset =
     /nordic|mroźn|lodow|chłodn|zimn|niebiesk|blue/i.test(promptText)
       ? 'nordic_frost'
-      : /retro|analog|vintage|35\\s?mm|taśm/i.test(promptText)
+      : /retro|analog|vintage|35\s?mm|taśm/i.test(promptText)
         ? 'vintage_35mm'
         : /noir|mrocz|ciemny|nocn|dramatyczn/i.test(promptText)
           ? 'moody_noir'
