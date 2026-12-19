@@ -77,3 +77,41 @@ export function findStaleCloudDocumentIds(
 export function isOwnedCloudProjectMetadata(ownerId: unknown, userId: string): boolean {
   return ownerId === userId || ownerId === undefined || ownerId === null || ownerId === '';
 }
+
+/**
+ * Recursively strips `undefined` object keys and array holes before calling Firestore
+ * `WriteBatch.set()` / `setDoc()`, while preserving class instances such as
+ * Firestore `Timestamp` and `FieldValue` sentinels (`serverTimestamp()`).
+ */
+export function stripUndefinedDeepForFirestore<T>(value: T): T {
+  if (value === undefined || value === null) return value;
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : 0) as T;
+  }
+  if (typeof value !== 'object') return value;
+
+  if (Array.isArray(value)) {
+    const cleanedItems: unknown[] = [];
+    for (const item of value) {
+      if (item === undefined) continue;
+      cleanedItems.push(stripUndefinedDeepForFirestore(item));
+    }
+    return cleanedItems as unknown as T;
+  }
+
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+
+  const source = value as Record<string, unknown>;
+  const cleanedObj: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(source)) {
+    if (entry === undefined) continue;
+    const cleanedEntry = stripUndefinedDeepForFirestore(entry);
+    if (cleanedEntry !== undefined) {
+      cleanedObj[key] = cleanedEntry;
+    }
+  }
+  return cleanedObj as T;
+}

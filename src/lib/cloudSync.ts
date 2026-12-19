@@ -43,7 +43,8 @@ import { getOrCreateSfxWavUrl } from '../core/sfxLibrary';
 import {
   findStaleCloudDocumentIds,
   getCloudProjectSyncLimitIssues,
-  isOwnedCloudProjectMetadata
+  isOwnedCloudProjectMetadata,
+  stripUndefinedDeepForFirestore
 } from '../core/cloudProjectSync';
 
 const projectSyncQueues = new Map<string, Promise<void>>();
@@ -144,6 +145,30 @@ export async function signOutCloudUser() {
   await signOut(auth);
 }
 
+function stripCardOverlayForCloud(card: NonNullable<TimelineItem['titleCard']>) {
+  return {
+    enabled: Boolean(card.enabled),
+    text: clampString(card.text, 200, ''),
+    ...(card.subtitle !== undefined ? { subtitle: clampString(card.subtitle, 240) } : {}),
+    duration: Math.max(0.4, Math.min(20, Number(card.duration) || 2)),
+    ...(card.backgroundColor ? { backgroundColor: clampString(card.backgroundColor, 64) } : {}),
+    ...(card.accentColor ? { accentColor: clampString(card.accentColor, 64) } : {}),
+    ...(card.animation ? { animation: card.animation } : {}),
+    ...(card.templateStyle ? { templateStyle: card.templateStyle } : {})
+  };
+}
+
+function stripColorAdjustmentsForCloud(adj: NonNullable<TimelineItem['colorAdjustments']>) {
+  const out: Record<string, number> = {};
+  if (typeof adj.brightness === 'number' && Number.isFinite(adj.brightness)) out.brightness = adj.brightness;
+  if (typeof adj.contrast === 'number' && Number.isFinite(adj.contrast)) out.contrast = adj.contrast;
+  if (typeof adj.saturation === 'number' && Number.isFinite(adj.saturation)) out.saturation = adj.saturation;
+  if (typeof adj.warmth === 'number' && Number.isFinite(adj.warmth)) out.warmth = adj.warmth;
+  if (typeof adj.vignette === 'number' && Number.isFinite(adj.vignette)) out.vignette = adj.vignette;
+  if (typeof adj.glow === 'number' && Number.isFinite(adj.glow)) out.glow = adj.glow;
+  return out;
+}
+
 function stripItemForCloud(item: TimelineItem) {
   return {
     id: safeId(item.id, 'ti'),
@@ -169,9 +194,9 @@ function stripItemForCloud(item: TimelineItem) {
     transitionIn: item.transitionIn || 'cut',
     transitionOut: item.transitionOut || 'cut',
     transitionDuration: Number(item.transitionDuration) || 0.5,
-    ...(item.colorAdjustments ? { colorAdjustments: item.colorAdjustments } : {}),
-    ...(item.titleCard ? { titleCard: item.titleCard } : {}),
-    ...(item.outroCard ? { outroCard: item.outroCard } : {})
+    ...(item.colorAdjustments ? { colorAdjustments: stripColorAdjustmentsForCloud(item.colorAdjustments) } : {}),
+    ...(item.titleCard ? { titleCard: stripCardOverlayForCloud(item.titleCard) } : {}),
+    ...(item.outroCard ? { outroCard: stripCardOverlayForCloud(item.outroCard) } : {})
   };
 }
 
@@ -354,18 +379,21 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
     // paged batches, so legacy projects with hundreds or thousands of stale docs
     // are fully reconciled instead of inspecting only the first page.
     const batch = writeBatch(db);
-    batch.set(projectRef, {
-      ...basePayload,
-      createdAt:
-        existingProjectCreatedAt instanceof Timestamp
-          ? existingProjectCreatedAt
-          : serverTimestamp()
-    });
+    batch.set(
+      projectRef,
+      stripUndefinedDeepForFirestore({
+        ...basePayload,
+        createdAt:
+          existingProjectCreatedAt instanceof Timestamp
+            ? existingProjectCreatedAt
+            : serverTimestamp()
+      })
+    );
 
     for (const seq of seqs) {
       const seqId = safeId(seq.id, 'seq');
       const seqRef = doc(db, 'users', uid, 'projects', projectId, 'sequences', seqId);
-      const seqPayload = {
+      const seqPayload = stripUndefinedDeepForFirestore({
         ownerId: uid,
         projectId,
         name: clampString(seq.name, 120, 'Sekwencja'),
@@ -378,7 +406,7 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
         textLayers: seq.textLayers.map(stripTextForCloud),
         createdAt: existingSeqCreatedAtMap.get(seqId) || serverTimestamp(),
         updatedAt: serverTimestamp()
-      };
+      });
       batch.set(seqRef, seqPayload);
     }
 
@@ -421,7 +449,7 @@ async function performProjectSyncToCloud(project: ProjectState, uid: string): Pr
       if (driveFileId) {
         metaPayload.driveFileId = driveFileId;
       }
-      batch.set(clipRef, metaPayload);
+      batch.set(clipRef, stripUndefinedDeepForFirestore(metaPayload));
     }
 
     await batch.commit();
@@ -680,7 +708,10 @@ export async function saveCloudExportRecord(
     if (record.driveWebViewLink) {
       payload.driveWebViewLink = clampString(record.driveWebViewLink, 500);
     }
-    await setDoc(doc(db, 'users', uid, 'projects', safeProjId, 'exports', safeExpId), payload);
+    await setDoc(
+      doc(db, 'users', uid, 'projects', safeProjId, 'exports', safeExpId),
+      stripUndefinedDeepForFirestore(payload)
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

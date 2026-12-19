@@ -4,7 +4,8 @@ import {
   CLOUD_PROJECT_SYNC_LIMITS,
   findStaleCloudDocumentIds,
   getCloudProjectSyncLimitIssues,
-  isOwnedCloudProjectMetadata
+  isOwnedCloudProjectMetadata,
+  stripUndefinedDeepForFirestore
 } from './cloudProjectSync';
 import type { ProjectState } from '../types/project';
 
@@ -130,4 +131,44 @@ test('legacy cloud metadata without ownerId is considered owned only inside the 
   assert.equal(isOwnedCloudProjectMetadata(null, 'user-123'), true);
   assert.equal(isOwnedCloudProjectMetadata('', 'user-123'), true);
   assert.equal(isOwnedCloudProjectMetadata('another-user', 'user-123'), false);
+});
+
+test('stripUndefinedDeepForFirestore removes nested undefined values while preserving class sentinels', () => {
+  class FakeSentinel {
+    readonly _methodName = 'serverTimestamp';
+  }
+  const sentinel = new FakeSentinel();
+  const input = {
+    name: 'Master',
+    optional: undefined,
+    updatedAt: sentinel,
+    timelineItems: [
+      {
+        id: 'ti_1',
+        titleCard: {
+          enabled: true,
+          text: 'Intro',
+          subtitle: undefined,
+          accentColor: '#00C2CB'
+        },
+        colorAdjustments: {
+          brightness: 105,
+          contrast: undefined
+        }
+      },
+      undefined
+    ]
+  };
+
+  const cleaned = stripUndefinedDeepForFirestore(input) as Record<string, unknown>;
+  assert.equal('optional' in cleaned, false);
+  assert.equal(cleaned.updatedAt, sentinel);
+  const items = cleaned.timelineItems as Array<Record<string, unknown>>;
+  assert.equal(items.length, 1);
+  const card = items[0].titleCard as Record<string, unknown>;
+  assert.equal('subtitle' in card, false);
+  assert.equal(card.text, 'Intro');
+  const adj = items[0].colorAdjustments as Record<string, unknown>;
+  assert.equal('contrast' in adj, false);
+  assert.equal(adj.brightness, 105);
 });
