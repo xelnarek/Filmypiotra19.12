@@ -28,6 +28,114 @@ export interface SmartMontageFrame {
   dataBase64: string;
 }
 
+export interface SmartMontageClipVisualInsight {
+  /** Heuristic visual quality score from 0 to 1 (exposure, contrast, detail and color balance). */
+  score: number;
+  /** Timestamp of the strongest sampled video frame, in source seconds. */
+  bestTimeSec: number;
+  frameCount: number;
+}
+
+export async function analyzeSmartMontageFrames(
+  frames: SmartMontageFrame[]
+): Promise<SmartMontageClipVisualInsight | null> {
+  if (!Array.isArray(frames) || frames.length === 0 || typeof document === 'undefined') return null;
+
+  const scoreFrame = (frame: SmartMontageFrame): Promise<{ score: number; timeSec: number } | null> =>
+    new Promise((resolve) => {
+      const image = new Image();
+      const timeout = window.setTimeout(() => resolve(null), 2200);
+      image.onload = () => {
+        window.clearTimeout(timeout);
+        try {
+          const width = 64;
+          const height = Math.max(32, Math.round(width * (image.naturalHeight / Math.max(1, image.naturalWidth))));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const context = canvas.getContext('2d', { willReadFrequently: true });
+          if (!context) {
+            resolve(null);
+            return;
+          }
+          context.drawImage(image, 0, 0, width, height);
+          const pixels = context.getImageData(0, 0, width, height).data;
+          let totalLuma = 0;
+          let totalLumaSquared = 0;
+          let totalSaturation = 0;
+          let totalEdges = 0;
+          let samples = 0;
+          const lumaAt = (x: number, y: number): number => {
+            const index = (y * width + x) * 4;
+            const red = pixels[index] / 255;
+            const green = pixels[index + 1] / 255;
+            const blue = pixels[index + 2] / 255;
+            const high = Math.max(red, green, blue);
+            const low = Math.min(red, green, blue);
+            totalSaturation += high <= 0.001 ? 0 : (high - low) / high;
+            const luma = red * 0.2126 + green * 0.7152 + blue * 0.0722;
+            totalLuma += luma;
+            totalLumaSquared += luma * luma;
+            samples++;
+            return luma;
+          };
+
+          const grid: number[][] = [];
+          for (let y = 0; y < height; y++) {
+            const row: number[] = [];
+            for (let x = 0; x < width; x++) row.push(lumaAt(x, y));
+            grid.push(row);
+          }
+          for (let y = 0; y < height - 1; y++) {
+            for (let x = 0; x < width - 1; x++) {
+              totalEdges += Math.abs(grid[y][x] - grid[y][x + 1]) + Math.abs(grid[y][x] - grid[y + 1][x]);
+            }
+          }
+
+          if (samples === 0) {
+            resolve(null);
+            return;
+          }
+          const mean = totalLuma / samples;
+          const variance = Math.max(0, totalLumaSquared / samples - mean * mean);
+          const deviation = Math.sqrt(variance);
+          const edgeMean = totalEdges / Math.max(1, (width - 1) * (height - 1) * 2);
+          const saturationMean = totalSaturation / samples;
+          const exposureScore = Math.max(0, 1 - Math.abs(mean - 0.48) / 0.48);
+          const contrastScore = Math.min(1, deviation / 0.22);
+          const detailScore = Math.min(1, edgeMean / 0.12);
+          const colorScore = Math.max(0, 1 - Math.abs(saturationMean - 0.38) / 0.62);
+          const score = clamp(
+            exposureScore * 0.3 + contrastScore * 0.24 + detailScore * 0.36 + colorScore * 0.1,
+            0,
+            1,
+            0.5
+          );
+          const timeMatch = frame.label.match(/^(\\d+(?:\\.\\d+)?)s$/i);
+          resolve({ score, timeSec: timeMatch ? Number(timeMatch[1]) : 0 });
+        } catch {
+          resolve(null);
+        }
+      };
+      image.onerror = () => {
+        window.clearTimeout(timeout);
+        resolve(null);
+      };
+      image.src = `data:${frame.mimeType || 'image/jpeg'};base64,${frame.dataBase64}`;
+    });
+
+  const scored = (await Promise.all(frames.map(scoreFrame))).filter(
+    (item): item is { score: number; timeSec: number } => item !== null
+  );
+  if (scored.length === 0) return null;
+  const best = scored.reduce((winner, item) => item.score > winner.score ? item : winner);
+  return {
+    score: Math.round(best.score * 1000) / 1000,
+    bestTimeSec: Math.max(0, best.timeSec),
+    frameCount: scored.length
+  };
+}
+
 export interface SmartMontageClipInput {
   id: string;
   name: string;
@@ -827,6 +935,7 @@ export interface LocalSmartMontageOptions {
   beatSync?: boolean;
   boostFavorites?: boolean;
   trimSilence?: boolean;
+  visualAnalysis?: Record<string, SmartMontageClipVisualInsight>;
 }
 
 /**
@@ -860,16 +969,23 @@ export function generateLocalSmartMontagePlan(
   const trimSilence = options.trimSilence ?? true;
   const beatSync = options.beatSync ?? Boolean(options.hasMusicTrack && options.musicBpm);
 
-  // 1. Order clips with opening hook and climax placement
+  // 1. Rank the visual material, then build a simple narrative arc:
+  // strongest hook first, mixed development in the middle, another strong beat near the end.
+  const visualScores = options.visualAnalysis || {};
+  const hasVisualAnalysis = Object.keys(visualScores).length > 0;
+  const visualScore = (clip: MediaClip): number =>
+    clamp(visualScores[clip.id]?.score, 0, 1, clip.isFavorite ? 0.65 : 0.5);
   let orderedClips = [...clips];
+  if (hasVisualAnalysis) {
+    orderedClips.sort((a, b) => visualScore(b) - visualScore(a) || a.name.localeCompare(b.name));
+  }
   if (boostFavorites) {
     const favorites = orderedClips.filter((c) => c.isFavorite);
     const nonFavorites = orderedClips.filter((c) => !c.isFavorite);
     if (favorites.length > 0) {
       const hook = favorites[0];
-      const remainingFavs = favorites.slice(1);
-      const climaxFav = remainingFavs.pop();
-
+      const climaxFav = favorites.length > 1 ? favorites[1] : undefined;
+      const remainingFavs = favorites.slice(climaxFav ? 2 : 1);
       const middle: MediaClip[] = [];
       let fIdx = 0;
       let nfIdx = 0;
@@ -877,12 +993,26 @@ export function generateLocalSmartMontagePlan(
         if (nfIdx < nonFavorites.length) middle.push(nonFavorites[nfIdx++]);
         if (fIdx < remainingFavs.length) middle.push(remainingFavs[fIdx++]);
       }
-
       if (climaxFav) {
         const climaxPos = Math.max(1, Math.floor(middle.length * 0.75));
-        middle.splice(climaxPos, 0, climaxFav);
+        middle.splice(Math.min(climaxPos, middle.length), 0, climaxFav);
       }
       orderedClips = [hook, ...middle];
+    }
+  }
+
+  // When the user requests a short cut, prefer the strongest material rather than
+  // squeezing dozens of shots into unreadable sub-second flashes.
+  const requestedIntro = options.introText?.trim() || (options.prompt || '').trim();
+  const requestedOutro = options.outroText?.trim() || 'Dziękuję za oglądanie';
+  const cardTime = options.includeCards
+    ? (requestedIntro ? 2.5 : 0) + (requestedOutro ? 2.5 : 0)
+    : 0;
+  if (options.targetDurationSec && options.targetDurationSec > 0) {
+    const availableForClips = Math.max(0.8, options.targetDurationSec - cardTime);
+    const practicalMaxClipCount = Math.max(1, Math.floor(availableForClips / 0.85));
+    if (orderedClips.length > practicalMaxClipCount) {
+      orderedClips = orderedClips.slice(0, practicalMaxClipCount);
     }
   }
 
@@ -912,14 +1042,13 @@ export function generateLocalSmartMontagePlan(
     return 3.2 + (idx % 2) * 0.8;                           // balanced 3.2s - 4.0s
   });
 
-  // Scale durations if user explicitly asked for target duration
+  // Scale the selected shots to the requested runtime while keeping each readable.
   if (options.targetDurationSec && options.targetDurationSec > 0) {
     const totalRaw = baseDurations.reduce((acc, d) => acc + d, 0);
-    const cardTime = (options.includeCards && options.introText ? 2.5 : 0) + (options.includeCards && options.outroText ? 2.5 : 0);
-    const availableForClips = Math.max(3, options.targetDurationSec - cardTime);
-    const scale = availableForClips / totalRaw;
+    const availableForClips = Math.max(0.8, options.targetDurationSec - cardTime);
+    const scale = totalRaw > 0 ? availableForClips / totalRaw : 1;
     for (let i = 0; i < baseDurations.length; i++) {
-      baseDurations[i] = Math.max(1.0, baseDurations[i] * scale);
+      baseDurations[i] = Math.max(0.8, baseDurations[i] * scale);
     }
   }
 
@@ -955,21 +1084,35 @@ export function generateLocalSmartMontagePlan(
         : 'reel_glow'
       : 'cinematic');
 
-  // 6. Build clip plans
+  // 6. Build clip plans, centering each video cut around its strongest sampled frame.
   const plannedClips: SmartMontageClipPlan[] = orderedClips.map((clip, idx) => {
     const rawDur = baseDurations[idx];
     let sourceStart = 0;
     let sourceEnd = rawDur;
 
     if (clip.type === 'video') {
-      const maxAvailable = Math.max(0.5, clip.duration);
-      const leadTrim = trimSilence && maxAvailable > 3.0 ? 0.4 : 0.0;
-      sourceStart = Math.min(leadTrim, maxAvailable * 0.1);
-      const cutLen = Math.min(maxAvailable - sourceStart, rawDur);
-      sourceEnd = roundTime(sourceStart + cutLen);
+      const existing = currentTimeline?.find((item) => item.clipId === clip.id);
+      const maxAvailable = Math.max(0.5, clip.duration || 0.5);
+      const rangeStart = existing
+        ? clamp(existing.sourceStart, 0, maxAvailable, 0)
+        : 0;
+      const rangeEnd = existing
+        ? clamp(existing.sourceEnd, rangeStart + 0.5, maxAvailable, maxAvailable)
+        : maxAvailable;
+      const availableSpan = Math.max(0.5, rangeEnd - rangeStart);
+      const cutLen = Math.min(availableSpan, rawDur);
+      const insight = visualScores[clip.id];
+      const hasBestFrame = Boolean(insight && Number.isFinite(insight.bestTimeSec));
+      const fallbackStart = rangeStart + (trimSilence && availableSpan > 3.0 ? Math.min(0.4, availableSpan * 0.1) : 0);
+      const bestCenter = hasBestFrame
+        ? clamp(insight!.bestTimeSec, rangeStart, rangeEnd, (rangeStart + rangeEnd) / 2)
+        : fallbackStart + cutLen / 2;
+      const desiredStart = hasBestFrame ? bestCenter - cutLen / 2 : fallbackStart;
+      sourceStart = clamp(desiredStart, rangeStart, Math.max(rangeStart, rangeEnd - cutLen), rangeStart);
+      sourceEnd = roundTime(Math.min(rangeEnd, sourceStart + cutLen));
     } else {
       sourceStart = 0;
-      sourceEnd = roundTime(rawDur);
+      sourceEnd = roundTime(Math.min(60, Math.max(0.8, rawDur)));
     }
 
     const fitMode: FitMode =
@@ -1009,12 +1152,16 @@ export function generateLocalSmartMontagePlan(
       overlayStyle: subtitleStyle,
       reason:
         idx === 0
-          ? 'Mocne ujęcie otwierające (Hook)'
+          ? hasVisualAnalysis
+            ? 'Najwyżej oceniony kadr — otwarcie filmu'
+            : 'Mocne ujęcie otwierające (Hook)'
           : idx === orderedClips.length - 1
             ? 'Ujęcie zamykające'
             : clip.isFavorite
               ? 'Wyróżniony ulubiony moment'
-              : 'Rozwinięcie narracji'
+              : hasVisualAnalysis
+                ? 'Wybrane po ocenie ekspozycji, kontrastu i szczegółów'
+                : 'Rozwinięcie narracji'
     };
   });
 
@@ -1022,7 +1169,7 @@ export function generateLocalSmartMontagePlan(
   const outroText = options.outroText || (options.includeCards ? 'Dziękuję za oglądanie' : '');
 
   const rawPlan: SmartMontagePlan = {
-    summary: `Automatyczny montaż (${pacing === 'dynamic' ? 'Dynamiczny TikTok / Reels' : pacing === 'vlog' ? 'Kinowy Vlog' : pacing === 'calm' ? 'Spokojny' : 'Zrównoważony'}) z ${orderedClips.length} ujęć.`,
+    summary: `Lokalny reżyser: ${pacing === 'dynamic' ? 'Dynamiczny TikTok / Reels' : pacing === 'vlog' ? 'Kinowy Vlog' : pacing === 'calm' ? 'Spokojny' : 'Zrównoważony'} · ${orderedClips.length} ujęć${clips.length > orderedClips.length ? ` z ${clips.length} wybranych materiałów` : ''}${hasVisualAnalysis ? ' · analiza klatek' : ''}.`,
     aspectRatio: targetAspect,
     fitMode: targetAspect === '9:16' ? 'fill' : 'fit',
     letterbox: targetAspect === '16:9' && pacing === 'calm' ? '1.85:1' : 'none',
