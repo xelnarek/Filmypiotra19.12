@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   filterDuplicateImportFiles,
   getMediaClipImportIdentity,
-  getMediaImportIdentity
+  getMediaImportIdentity,
+  getMediaImportMimeType
 } from './mediaImport';
 
 test('media import identity normalizes Unicode names and case', () => {
@@ -65,4 +66,42 @@ test('legacy media clips without a persisted file timestamp do not cause false-p
     size: 100,
     mimeType: 'video/mp4'
   }), '');
+});
+
+
+test('MIME inference keeps duplicate identity stable when the browser omits File.type', () => {
+  const inferred = getMediaImportMimeType('camera-recording.mkv', '');
+  assert.equal(inferred, 'video/x-matroska');
+
+  const fromFile = getMediaImportIdentity({
+    name: 'camera-recording.mkv',
+    size: 2_000_000,
+    lastModified: 555_000,
+    mimeType: ''
+  });
+  const fromStoredClip = getMediaClipImportIdentity({
+    name: 'camera-recording.mkv',
+    size: 2_000_000,
+    lastModified: 555_000,
+    mimeType: inferred
+  });
+
+  assert.equal(fromFile, fromStoredClip);
+});
+
+test('legacy clips can recover their import identity from a live File handle', () => {
+  const file = { name: 'recording.wav', size: 500, lastModified: 123_456 } as File;
+  const fromFile = getMediaClipImportIdentity({
+    name: file.name,
+    size: file.size,
+    file,
+    mimeType: 'audio/wav'
+  });
+  const fromMetadata = getMediaImportIdentity({
+    name: file.name,
+    size: file.size,
+    lastModified: file.lastModified,
+    mimeType: 'audio/wav'
+  });
+  assert.equal(fromFile, fromMetadata);
 });
