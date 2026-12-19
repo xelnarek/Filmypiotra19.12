@@ -297,7 +297,7 @@ export function SmartMontageModal({
       while (cursor < clipsToInspect.length) {
         const index = cursor++;
         const clip = clipsToInspect[index];
-        setBusyLabel(`Lokalna analiza klatek (${completed + 1}/${clipsToInspect.length}): ${clip.name}`);
+        setBusyLabel(`Lokalna analiza klatek (${index + 1}/${clipsToInspect.length}): ${clip.name}`);
         try {
           const frames = await extractClipKeyframes(clip, 240);
           const insight = await analyzeSmartMontageFrames(frames);
@@ -571,7 +571,16 @@ export function SmartMontageModal({
           setBusyLabel('Whisper Large v3 Turbo rozpoznaje polską mowę...');
           const result = await runLocalWhisperInWorker('local_webgpu', windows, {
             onStatus: setBusyLabel,
-            onFallbackNotice: (notice) => setBusyLabel(notice)
+            onFallbackNotice: (notice) => setBusyLabel(notice),
+            onDownloadProgress: (progress) => {
+              const file = progress.activeFile ? ` · ${progress.activeFile}` : '';
+              setBusyLabel(`Pobieranie modelu Whisper: ${progress.percent}%${file}`);
+            },
+            onTranscribeProgress: (progress) => {
+              setBusyLabel(
+                `Transkrypcja polskiej mowy: ${progress.percent}% (${progress.completedWindows}/${progress.totalWindows} fragmentów)`
+              );
+            }
           });
           generated = mapWhisperWordsToTextLayers(
             result.words,
