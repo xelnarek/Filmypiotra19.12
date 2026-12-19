@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { TextLayer } from '../types/project';
 import {
   mapWhisperWordsToTextLayers,
+  mergeGeneratedSubtitleLayers,
   mergeAdjacentVadWindows,
   mergeWhisperChunksToWords
 } from './localWhisper.ts';
@@ -122,4 +124,44 @@ test('detectSpeechWindowsFromPcm separates spoken signal from silence', () => {
 
   const silent = detectSpeechWindowsFromPcm(new Float32Array(sr * 2), sr, 0);
   assert.deepEqual(silent, []);
+});
+
+
+test('mergeGeneratedSubtitleLayers replaces old AI cues, preserves manual captions, and keeps repeated phrases at different times', () => {
+  const makeLayer = (
+    id: string,
+    text: string,
+    timelineStart: number,
+    duration: number
+  ): TextLayer => ({
+    id,
+    text,
+    style: 'standard',
+    timelineStart,
+    duration,
+    positionY: 0.85,
+    fontSize: 22,
+    color: '#ffffff',
+    backgroundColor: '#000000'
+  });
+
+  const existing = [
+    makeLayer('txt_manual_1', 'Ręcznie poprawiony napis', 1, 2),
+    makeLayer('ai_sub_old_1', 'Stary napis AI', 5, 2)
+  ];
+  const generated = [
+    makeLayer('ai_sub_new_1', 'Ręcznie poprawiony napis', 1.1, 1.8),
+    makeLayer('ai_sub_new_2', 'Dzień dobry.', 5, 1.5),
+    makeLayer('ai_sub_new_3', 'Dzień dobry!', 5.1, 1.4),
+    makeLayer('ai_sub_new_4', 'Dzień dobry.', 20, 1.5)
+  ];
+
+  const result = mergeGeneratedSubtitleLayers(existing, generated);
+  assert.deepEqual(result.map((layer) => layer.id), [
+    'txt_manual_1',
+    'ai_sub_new_2',
+    'ai_sub_new_4'
+  ]);
+  assert.equal(result[0].text, 'Ręcznie poprawiony napis');
+  assert.equal(result[2].timelineStart, 20);
 });
