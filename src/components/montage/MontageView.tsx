@@ -21,6 +21,7 @@ import {
   editSubtitleInTimeline,
   getAudioTrackDuckFactor,
   getAudioTrackFadeGain,
+  getSoloAudioTrackIds,
   getTotalTimelineDuration,
   resequenceTimelineItems,
   snapTimeToTargets,
@@ -172,6 +173,11 @@ export function MontageView({
     [project.timelineItems]
   );
   const totalDuration = useMemo(() => getTotalTimelineDuration(sortedItems), [sortedItems]);
+  const soloAudioTrackIds = useMemo(
+    () => getSoloAudioTrackIds(project.audioTracks),
+    [project.audioTracks]
+  );
+  const hasSoloAudioTracks = soloAudioTrackIds.size > 0;
 
   const [resourceTab, setResourceTab] = useState<ResourcePanelTab>('media');
   const [mobileSheet, setMobileSheet] = useState<MobileCapCutSheet>(null);
@@ -424,7 +430,9 @@ export function MontageView({
     const targetSrcTime =
       activeItem.sourceStart + Math.max(0, currentTime - activeItem.timelineStart) * (activeItem.speed || 1);
     vid.playbackRate = Math.max(0.25, Math.min(4, activeItem.speed || 1));
-    vid.volume = isMuted || activeItem.muted ? 0 : Math.min(1, volume * (activeItem.volume ?? 1));
+    vid.volume = isMuted || activeItem.muted || hasSoloAudioTracks
+      ? 0
+      : Math.min(1, volume * (activeItem.volume ?? 1));
     if (Math.abs(vid.currentTime - targetSrcTime) > (isPlaying ? 0.35 : 0.08)) {
       try {
         vid.currentTime = Math.max(0, Math.min(activeClip.duration - 0.02, targetSrcTime));
@@ -435,7 +443,7 @@ export function MontageView({
     } else if (!isPlaying && !vid.paused) {
       vid.pause();
     }
-  }, [activeClip, activeItem, activeSourceUrl, currentTime, isPlaying, isMuted, volume]);
+  }, [activeClip, activeItem, activeSourceUrl, currentTime, isPlaying, isMuted, volume, hasSoloAudioTracks]);
 
   // Synchronize audio tracks
   useEffect(() => {
@@ -450,6 +458,7 @@ export function MontageView({
 
     const voiceActive = project.audioTracks.some(
       (t) =>
+        (!hasSoloAudioTracks || soloAudioTrackIds.has(t.id)) &&
         t.trackType === 'voiceover' &&
         !t.muted &&
         currentTime >= t.timelineStart &&
@@ -467,7 +476,11 @@ export function MontageView({
       }
 
       const elapsed = currentTime - track.timelineStart;
-      const inRange = !track.muted && elapsed >= 0 && elapsed < track.duration;
+      const inRange =
+        !track.muted &&
+        (!hasSoloAudioTracks || soloAudioTrackIds.has(track.id)) &&
+        elapsed >= 0 &&
+        elapsed < track.duration;
       const duckFactor = getAudioTrackDuckFactor(track, voiceActive, project.settings);
       const fadeGain = inRange ? getAudioTrackFadeGain(track, elapsed) : 0;
       el.volume = isMuted ? 0 : Math.min(1, volume * track.volume * duckFactor * fadeGain);
@@ -483,7 +496,17 @@ export function MontageView({
         el.pause();
       }
     });
-  }, [project.audioTracks, project.settings.audioDucking, project.settings.duckingIntensity, currentTime, isPlaying, isMuted, volume]);
+  }, [
+    project.audioTracks,
+    project.settings.audioDucking,
+    project.settings.duckingIntensity,
+    currentTime,
+    isPlaying,
+    isMuted,
+    volume,
+    hasSoloAudioTracks,
+    soloAudioTrackIds
+  ]);
 
   const handleSplitAtPlayhead = useCallback(() => {
     if (!activeItem) return;
@@ -1089,6 +1112,7 @@ export function MontageView({
                 isFullscreen={isFullscreen}
                 volume={volume}
                 isMuted={isMuted}
+                muteSourceAudio={hasSoloAudioTracks}
                 hasClips={sortedItems.length > 0}
                 onTogglePlay={() => setIsPlaying((p) => !p)}
                 onStop={() => {
@@ -1144,6 +1168,7 @@ export function MontageView({
                 isFullscreen={isFullscreen}
                 volume={volume}
                 isMuted={isMuted}
+                muteSourceAudio={hasSoloAudioTracks}
                 hasClips={sortedItems.length > 0}
                 onTogglePlay={() => setIsPlaying((p) => !p)}
                 onStop={() => {
